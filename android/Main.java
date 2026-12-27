@@ -66,7 +66,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
         status=label("",16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         label("电脑地址与配对码",17);
-        host=field("私网 IPv4，如 192.168.1.8",android.text.InputType.TYPE_CLASS_PHONE);
+        host=field("私网 IPv4，如 192.168.1.8",android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
         secret=field("首次输入 32 位配对码",android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         send=new Button(this);
         send.setBackgroundTintList(ColorStateList.valueOf(TEAL));

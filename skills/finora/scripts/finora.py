@@ -1,5 +1,6 @@
 """Finora 本地命令入口。"""
 
+from zipfile import BadZipFile
 import argparse
 import getpass
 import json
@@ -135,6 +136,8 @@ def main():
     args = parser.parse_args()
     op = args.command
     path = args.vault.resolve()
+    if not sys.stdin.isatty() and not os.environ.get("FINORA_PASSWORD"):
+        raise ValueError("请在本机交互终端解锁，禁止通过标准输入传口令")
     password = os.environ.get("FINORA_PASSWORD") or getpass.getpass("本机账本口令 > ")
     if (
         op == "init"
@@ -161,7 +164,9 @@ def main():
             if sys.stdin.isatty()
             else sys.stdin.buffer.read().decode("utf-8-sig")
         )
-        a = json.loads(raw or "{}")
+        a = json.loads(raw.strip() or "{}")
+        if not isinstance(a, dict):
+            raise ValueError("请输入 JSON 对象")
     with transaction(
         path,
         password,
@@ -181,6 +186,7 @@ if __name__ == "__main__":
     try:
         main()
     except (
+        BadZipFile,
         InvalidTag,
         OSError,
         ValueError,

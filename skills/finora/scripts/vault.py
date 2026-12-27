@@ -40,6 +40,7 @@ def transaction(path, password, create=False, restore=None):
                 raise FileExistsError
             db = empty() if not restore else decrypt(restore.read_bytes(), password)[0]
             db["device"] = None
+            db["sync"] = None
             header = MAGIC + os.urandom(16)
             key = cipher(password, header[8:])
         else:

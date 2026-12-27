@@ -1,15 +1,21 @@
 """隔离合成账本的跨进程验收。"""
 
-import os, json, sys, subprocess, tempfile, unittest, secrets
+import os
+import json
+import sys
+import subprocess
+import tempfile
+import unittest
+import secrets
 from pathlib import Path
 from datetime import date, timedelta, datetime
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/finora/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from finora import execute
-from ledger import empty, rows, balances, official
-from report import report
+from finora import execute  # noqa: E402
+from ledger import empty, rows, balances, official  # noqa: E402
+from report import report  # noqa: E402
 
 TODAY = date.today()
 DAY = str(TODAY)
@@ -114,6 +120,63 @@ class TestFlow(unittest.TestCase):
             call("restore", {}, "--file", str(backup), fail=True)
             self.assertFalse(Path(cmd[-1]).exists())
 
+    def test_xlsx(self):
+        """支付宝明细按精确账户导入，重复明细不重复计算。"""
+        from openpyxl import Workbook
+
+        db = book()
+        with tempfile.TemporaryDirectory(dir=r"D:\Codex") as tmp:
+            p = Path(tmp) / "test.xlsx"
+            wb = Workbook()
+            wb.active.append(
+                [
+                    "交易时间",
+                    "收/支",
+                    "交易对方",
+                    "金额",
+                    "收/付款方式",
+                    "交易状态",
+                    "交易订单号",
+                ]
+            )
+            wb.active.append(
+                [DAY + " 10:00:00", "支出", "合成餐厅", 10.5, "卡", "交易成功", "1001"]
+            )
+            wb.active.append(
+                [DAY + " 11:00:00", "支出", "合成餐厅", 10, "卡", "交易关闭", "1002"]
+            )
+            wb.save(p)
+            wb.close()
+            self.assertEqual(official(db, p, "支付宝"), dict(新增=1, 跳过=1))
+            self.assertEqual(official(db, p, "支付宝")["新增"], 0)
+            self.assertEqual(report(db, {})["账户余额"]["卡"], 8950)
+
+    def test_rollback(self):
+        """第二行错误时不保存第一行，错误密码无法读取账本。"""
+        from vault import transaction
+        from cryptography.exceptions import InvalidTag
+
+        with tempfile.TemporaryDirectory(dir=r"D:\Codex") as tmp:
+            p = Path(tmp) / "book.vault"
+            pw = secrets.token_hex(16)
+            with transaction(p, pw, True) as db:
+                db.update(book())
+            with self.assertRaises(InvalidTag), transaction(p, pw + "x"):
+                self.fail("不应读取成功")
+            csv = Path(tmp) / "bad.csv"
+            csv.write_text(
+                "交易时间,收/支,交易对方,金额(元),支付方式,当前状态,交易单号\n"
+                + DAY
+                + ",支出,合成,10,零钱,支付成功,abc\n"
+                + DAY
+                + ",支出,合成,1.234,零钱,支付成功,def",
+                encoding="utf8",
+            )
+            with self.assertRaises(ValueError), transaction(p, pw) as db:
+                official(db, csv, "微信")
+            with transaction(p, pw) as db:
+                self.assertFalse(db["events"])
+
     def test_links(self):
         """转账、退款、重复和待确认收入不虚增现金流。"""
         db = book()
@@ -123,6 +186,8 @@ class TestFlow(unittest.TestCase):
             return execute(db, "entry", dict(BASE, id=i, **kw))
 
         orig = add("a")
+        with self.assertRaisesRegex(ValueError, "账内编号"):
+            execute(db, "confirm", dict(id="a", category="文具"))
         execute(db, "confirm", dict(id=orig, category="文具"))
         duplicate = add("b", channel="招商银行")
         self.assertTrue(rows(db)[duplicate]["issues"])

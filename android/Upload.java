@@ -13,7 +13,7 @@ public class Upload extends JobService {
 
     /** 通过网络线程发送，失败通知系统稍后重试。 */
     @Override public boolean onStartJob(JobParameters params) {
-        if(!allowed(this)) return false;
+        if(!allowed(this) || !getSharedPreferences(Relay.ALIAS,0).contains(Relay.CONFIG)) return false;
         Relay.NET.execute(()->{
             try {
                 new Relay(this).sync("","");

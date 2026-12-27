@@ -89,7 +89,7 @@ def report(db, params):
             and fresh
             and not any(
                 x["kind"] == "收入"
-                and x["time"][:10] >= month.isoformat()
+                and month.isoformat() <= x["time"][:10] <= day
                 and (
                     x["issues"]
                     or x["category"] == "工资"
@@ -136,6 +136,8 @@ def report(db, params):
         else "通知可能遗漏，余额以实际对账为准",
         过去四周日均=avg,
         本月小额=small,
+        本月进度=dict(已花=spent, 预算=budget, 已过天数=today.day, 总天数=length),
+        储蓄差额=goal - free if goal else None,
         预测=dict(
             月末支出=round(spent * length / today.day),
             待付=bills,

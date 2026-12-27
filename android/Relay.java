@@ -23,6 +23,11 @@ final class Relay {
     /** 打开本应用独占存储，系统密钥不可用时终止操作。 */
     Relay(Context ctx) throws Exception {
         prefs=ctx.getSharedPreferences(ALIAS,Context.MODE_PRIVATE);
+        key=loadKey();
+    }
+
+    /** 首次采集与手工配对可能并发，避免重复创建密钥覆盖旧记录。 */
+    private static synchronized SecretKey loadKey() throws Exception {
         KeyStore keys=KeyStore.getInstance("AndroidKeyStore");
         keys.load(null);
         if(!keys.containsAlias(ALIAS)) {
@@ -31,7 +36,7 @@ final class Relay {
                 .setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());
             gen.generateKey();
         }
-        key=(SecretKey)keys.getKey(ALIAS,null);
+        return (SecretKey)keys.getKey(ALIAS,null);
     }
 
     /** 用记录名绑定密文，提交失败保留错误状态。 */
@@ -65,9 +70,12 @@ final class Relay {
     /** 先验证新电脑持有密钥，再切换目的地，按回执逐批删除。 */
     void sync(String host,String code) throws Exception {
         if(!code.isEmpty()) {
+            // 新配对失败时暂停自动发送，避免旧目标继续收到积压。
+            if(!prefs.edit().remove(CONFIG).remove("last").commit()) throw new java.io.IOException();
             Wire.send(host,code,"[]");
             put(CONFIG,host+" "+code);
         }
+        if(!prefs.contains(CONFIG)) throw new java.io.IOException();
         String[] cfg=get(CONFIG).split(" ");
         while(true) {
             JSONArray batch=new JSONArray();

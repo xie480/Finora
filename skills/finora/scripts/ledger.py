@@ -20,10 +20,12 @@ WINDOW = timedelta(minutes=5)
 
 def money(value):
     """将元转换成分，拒绝隐式舍入。"""
-    n = (
-        Decimal(str(value).strip().replace("¥", "").replace("￥", "").replace(",", ""))
-        * 100
-    )
+    text = str(value).strip().removeprefix("¥").removeprefix("￥")
+    if not re.fullmatch(
+        r"-?(?:[0-9]{1,13}|[0-9]{1,3}(?:,[0-9]{3}){1,4})(?:[.][0-9]{1,2})?", text
+    ):
+        raise ValueError("金额格式错误")
+    n = Decimal(text.replace(",", "")) * 100
     if not n.is_finite() or n != int(n) or abs(n) > 10**14:
         raise ValueError("金额精度或范围错误")
     return int(n)
@@ -57,7 +59,7 @@ def classify(db, e):
         return e["kind"], "方向", 1
     h = stamp(e["time"]).hour
     for a in reversed(db["audit"]):
-        if "category" in a and "id" in a:
+        if "category" in a and "id" in a and a.get("action") == "确认":
             old = db["events"][a["id"]]
             if old["merchant"] == e["merchant"] != "未知" and old["kind"] == "支出":
                 close = abs(old["fen"] - e["fen"]) <= old["fen"] * 0.25
@@ -132,6 +134,8 @@ def rows(db):
 def approve(db, a):
     """人工确认来源、纠错、重复、部分退款和内部转账，限制重复冲账。"""
     items = rows(db)
+    if a.get("id") not in items or ("link" in a and a["link"] not in items):
+        raise ValueError("请使用 entry 返回或 review 显示的账内编号")
     x = items[a["id"]]
     if not set(a) <= set("id account category link action to".split()):
         raise ValueError("未知确认字段")
@@ -224,6 +228,10 @@ def official(db, path, channel):
     p = Path(path)
     if p.suffix.lower() == ".xlsx":
         from openpyxl import load_workbook
+        from openpyxl.xml import DEFUSEDXML
+
+        if not DEFUSEDXML:
+            raise ValueError("请先安装 defusedxml")
 
         book = load_workbook(p, read_only=True, data_only=True)
         data = list(book.active.values)
@@ -250,7 +258,10 @@ def official(db, path, channel):
         if state in ("已关闭", "交易关闭", "支付失败", "等待付款", "交易失败"):
             skipped += 1
             continue
-        if not re.search("成功|已收款|已转账|已退款|已支付|退款\\(", state):
+        if not re.fullmatch(
+            r"交易成功|支付成功|转账成功|退款成功|收款成功|已收款|已转账|已退款|已支付|已全额退款|已到账|已转入零钱|已存入零钱|已退款.*|已全额退款.*|已部分退款.*",
+            state,
+        ):
             raise ValueError("未识别交易状态，请核对文件")
         kind = d["收/支"]
         if "退款" in (d.get("交易类型", "") + d.get("交易分类", "")) and kind != "支出":
