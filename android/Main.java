@@ -1,0 +1,134 @@
+package local.finora;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.*;
+import android.content.*;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.view.*;
+import android.provider.Settings;
+import java.util.Date;
+
+/** 配对和同步状态页，不显示交易内容。 */
+public class Main extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
+    static final int TEAL=0xff104846;
+    LinearLayout body;
+    EditText host,secret;
+    TextView count,status;
+    Button send;
+    SharedPreferences prefs;
+
+    /** 用密度无关尺寸计算实际像素。 */
+    int dp(int size) {
+        return Math.round(size*getResources().getDisplayMetrics().density);
+    }
+
+    /** 创建可随系统字号缩放的说明文字。 */
+    TextView label(String text,int size) {
+        TextView v=new TextView(this);
+        v.setText(text);
+        v.setTextSize(size);
+        v.setTextColor(TEAL);
+        v.setPadding(0,dp(10),0,dp(8));
+        body.addView(v);
+        return v;
+    }
+
+    /** 创建单行输入，禁止配对码进入系统保存状态。 */
+    EditText field(String hint,int type) {
+        EditText v=new EditText(this);
+        v.setHint(hint);
+        v.setInputType(type);
+        v.setSingleLine(true);
+        v.setSaveEnabled(false);
+        v.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        v.setMinHeight(dp(52));
+        body.addView(v);
+        return v;
+    }
+
+    /** 构建可滚动原生表单，只有用户点击才打开授权设置。 */
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        prefs=getSharedPreferences(Relay.ALIAS,0);
+        ScrollView scroll=new ScrollView(this);
+        scroll.setBackgroundColor(0xfffbf9ef);
+        body=new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(26),dp(48),dp(26),dp(48));
+        scroll.addView(body);
+        setContentView(scroll);
+        label("Finora",38).setTypeface(Typeface.SERIF);
+        label("私密账本   /   通知同步",15);
+        count=label("",32);
+        status=label("",16);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        label("电脑地址与配对码",17);
+        host=field("私网 IPv4，如 192.168.1.8",android.text.InputType.TYPE_CLASS_PHONE);
+        secret=field("首次输入 32 位配对码",android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        send=new Button(this);
+        send.setBackgroundTintList(ColorStateList.valueOf(TEAL));
+        send.setTextColor(0xffffffff);
+        send.setMinHeight(dp(56));
+        body.addView(send);
+        send.setOnClickListener(v->connect());
+        label("再次同步时两项留空。重新配对会把未传记录发送给新电脑。",14);
+        Button grant=new Button(this);
+        grant.setText("管理通知访问权限");
+        grant.setOnClickListener(v->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        body.addView(grant);
+        label("系统授权范围包括其他通知。Finora 仅解析微信、支付宝和招商银行的指定交易模板。配对后会自动补传，撤销权限可停止新采集。",15);
+    }
+
+    /** 前台期间订阅状态变化。 */
+    @Override public void onResume() {
+        super.onResume();
+        prefs.registerOnSharedPreferenceChangeListener(this);
+        onSharedPreferenceChanged(prefs,"");
+    }
+
+    /** 离开页面后停止界面刷新。 */
+    @Override public void onPause() {
+        prefs.unregisterOnSharedPreferenceChangeListener(this);
+        super.onPause();
+    }
+
+    /** 更新积压、权限和上次成功时间，不暴露商户。 */
+    @Override public void onSharedPreferenceChanged(SharedPreferences p,String key) {
+        int n=0;
+        for(String k:p.getAll().keySet()) if(k.startsWith(Relay.PREFIX)) n++;
+        count.setText("待同步  "+n+" 笔");
+        long last=p.getLong("last",0);
+        status.setText((Upload.allowed(this)?"通知已授权":"通知未授权")+" · "+p.getString("state","尚未配对")+"\n最近回执  "+(last==0?"暂无":new Date(last))+"\n"+p.getString("error",""));
+        send.setText(p.contains(Relay.CONFIG)?"同步或重新配对":"配对并同步");
+    }
+
+    /** 校验配对参数并异步发送，失败时保留所有未确认记录。 */
+    void connect() {
+        String ip=host.getText().toString().trim();
+        String code=secret.getText().toString().trim();
+        if(ip.isEmpty()!=code.isEmpty() || code.isEmpty()&&!prefs.contains(Relay.CONFIG)) {
+            status.setText("请同时填写电脑地址和配对码");
+            return;
+        }
+        send.setEnabled(false);
+        status.setText("正在连接电脑…");
+        secret.setText("");
+        host.setText("");
+        Relay.NET.execute(()->{
+            try {
+                new Relay(this).sync(ip,code);
+            } catch(Exception error) {
+                prefs.edit().putString("state","同步失败，请核对地址、配对码和接收端").apply();
+                if(prefs.contains(Relay.CONFIG) && Upload.allowed(this)) Capture.schedule(this);
+            } finally {
+                runOnUiThread(()->{
+                    send.setEnabled(true);
+                    onSharedPreferenceChanged(prefs,"");
+                });
+            }
+        });
+    }
+}

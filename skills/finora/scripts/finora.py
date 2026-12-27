@@ -50,7 +50,7 @@ def execute(db, op, a):
             s = a["salary"]
             if (
                 not 1 <= s["day"] <= 31
-                or type(s["day"]) != int
+                or type(s["day"]) is not int
                 or positive(s["min"]) > positive(s["max"])
             ):
                 raise ValueError("工资日或范围错误")
@@ -72,11 +72,11 @@ def execute(db, op, a):
     elif op == "plan":
         for k in ("budget", "goal"):
             if k in a:
-                db["plans"][k] = positive(a[k]) if a[k] != None else 0
+                db["plans"][k] = positive(a[k]) if a[k] is not None else 0
         if "bills" in a:
             bills = []
             for x in a["bills"]:
-                if type(x["paid"]) != bool:
+                if type(x["paid"]) is not bool:
                     raise ValueError("确认是否已付")
                 bills.append(
                     dict(
@@ -191,6 +191,6 @@ if __name__ == "__main__":
     ) as error:
         sys.exit(
             str(error)
-            if type(error) == ValueError
+            if type(error) is ValueError
             else "操作失败，请检查口令、文件、锁或输入字段 " + type(error).__name__
         )
