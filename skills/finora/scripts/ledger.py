@@ -1,0 +1,276 @@
+"""人民币分账本。原始事件只追加，人工决定另存。"""
+
+import csv
+import hashlib
+import io
+import re
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+KINDS = ("支出", "收入", "退款", "转出", "转入")
+RULES = {
+    "餐饮": "餐厅|饭|面馆|咖啡|外卖",
+    "交通": "地铁|公交|打车",
+    "订阅": "会员|月费|订阅",
+    "日用": "超市|便利店",
+}
+WINDOW = timedelta(minutes=5)
+
+
+def money(value):
+    """将元转换成分，拒绝隐式舍入。"""
+    n = (
+        Decimal(str(value).strip().replace("¥", "").replace("￥", "").replace(",", ""))
+        * 100
+    )
+    if not n.is_finite() or n != int(n) or abs(n) > 10**14:
+        raise ValueError("金额精度或范围错误")
+    return int(n)
+
+
+def stamp(s):
+    """统一为本地时间，拒绝混用时区。"""
+    t = datetime.fromisoformat(s.replace("/", "-"))
+    if t.tzinfo:
+        raise ValueError("请使用本地时间")
+    return t
+
+
+def empty():
+    """初始化无余额假设的账本。"""
+    return dict(
+        accounts={},
+        events={},
+        audit=[],
+        profile={},
+        plans={},
+        alerts={},
+        sync=None,
+        device=None,
+    )
+
+
+def classify(db, e):
+    """从同商户人工标注、金额与时段返回类别、依据和启发式分值。"""
+    if e["kind"] != "支出":
+        return e["kind"], "方向", 1
+    h = stamp(e["time"]).hour
+    for a in reversed(db["audit"]):
+        if "category" in a and "id" in a:
+            old = db["events"][a["id"]]
+            if old["merchant"] == e["merchant"] != "未知" and old["kind"] == "支出":
+                close = abs(old["fen"] - e["fen"]) <= old["fen"] * 0.25
+                same = abs(stamp(old["time"]).hour - h) <= 2
+                if close or same:
+                    return (
+                        a["category"],
+                        "纠错 " + a["id"],
+                        0.95 if close and same else 0.78,
+                    )
+    for name, pattern in RULES.items():
+        if re.search(pattern, e["merchant"]):
+            return name, "商户关键词", 0.82
+    if h in (11, 12, 13, 17, 18, 19) and 500 <= e["fen"] <= 6000:
+        return "餐饮", "用餐时段与金额，待核实", 0.45
+    return "未分类", "无匹配", 0
+
+
+def ingest(db, r, source):
+    """校验单条结构化输入，按来源编号幂等，疑似重叠保留待核。"""
+    fields = ("time", "merchant", "kind", "channel", "account")
+    e = {k: r[k].strip() for k in fields}
+    if any(len(v) > 80 or not v and k != "account" for k, v in e.items()):
+        raise ValueError("字段缺失或过长")
+    t = stamp(e["time"])
+    e.update(
+        time=t.isoformat(timespec="seconds"), fen=money(r["amount"]), source=source
+    )
+    if e["fen"] <= 0 or e["kind"] not in KINDS:
+        raise ValueError("方向或金额无效")
+    key = hashlib.sha256(
+        (source + "|" + e["channel"] + "|" + r["id"]).encode()
+    ).hexdigest()[:24]
+    if not r["id"].strip():
+        raise ValueError("需要稳定编号")
+    if key in db["events"]:
+        if any(db["events"][key][k] != v for k, v in e.items()):
+            raise ValueError("同编号内容冲突")
+        return key
+    cat, reason, score = classify(db, e)
+    issues = []
+    if e["account"] not in db["accounts"]:
+        issues.append("资金账户")
+    if e["kind"] == "收入":
+        issues.append("这笔收入来自哪里？是否固定？")
+    if e["kind"] in ("退款", "转入", "转出"):
+        issues.append("关联原交易或确认转账")
+    for i, x in db["events"].items():
+        if (
+            x["fen"] == e["fen"]
+            and x["kind"] == e["kind"]
+            and abs(t - stamp(x["time"])) <= WINDOW
+        ):
+            issues.append("疑似重复 " + i)
+            break
+    db["events"][key] = dict(
+        e, category=cat, reason=reason, confidence=score, issues=issues
+    )
+    return key
+
+
+def rows(db):
+    """按审计顺序投影有效账目，保留原始事件。"""
+    out = {i: dict(x, id=i) for i, x in db["events"].items()}
+    for a in db["audit"]:
+        if "id" in a:
+            x = out[a["id"]]
+            x.update(a, issues=[], reason="人工确认", confidence=1)
+    return out
+
+
+def approve(db, a):
+    """人工确认来源、纠错、重复、部分退款和内部转账，限制重复冲账。"""
+    items = rows(db)
+    x = items[a["id"]]
+    if not set(a) <= set("id account category link action to".split()):
+        raise ValueError("未知确认字段")
+    action = a.get("action", "确认")
+    link = a.get("link")
+    acc = a.get("account", x["account"])
+    if (
+        action not in ("确认", "重复", "转账", "退款")
+        or not a.get("category", x["category"]).strip()
+    ):
+        raise ValueError("确认参数无效")
+    if x.get("action") in ("重复", "转账", "退款") or any(
+        z.get("link") == x["id"] for z in items.values()
+    ):
+        raise ValueError("已关联，请先核对")
+    if action != "重复" and acc not in db["accounts"]:
+        raise ValueError("请指定已建账户")
+    if action == "确认" and (
+        link
+        or x["kind"] in ("转入", "转出", "退款")
+        or x["kind"] == "收入"
+        and a.get("category", "收入") == "收入"
+    ):
+        raise ValueError("请确认收入类别、退款或转账关系")
+    if action == "重复" or action == "退款" or link:
+        y = items[link]
+        if y is x or y["issues"] or y.get("action") == "重复":
+            raise ValueError("先确认关联对象")
+        if action != "退款" and y["fen"] != x["fen"]:
+            raise ValueError("金额不一致")
+        if action == "重复" and x["kind"] != y["kind"]:
+            raise ValueError("方向不符")
+        if action == "退款":
+            used = sum(
+                z["fen"]
+                for z in items.values()
+                if z.get("link") == link and z["action"] == "退款"
+            )
+            if (
+                x["kind"] not in ("收入", "退款")
+                or y["kind"] != "支出"
+                or y.get("action") == "转账"
+                or used + x["fen"] > y["fen"]
+            ):
+                raise ValueError("退款超过原支出或方向错误")
+        if action == "转账":
+            if (
+                y.get("action") != "转账"
+                or y["to"] != acc
+                or x["kind"] not in ("收入", "转入")
+            ):
+                raise ValueError("收款侧必须关联已确认转出")
+            action = "重复"
+    elif action == "转账":
+        if (
+            x["kind"] not in ("转出", "支出")
+            or a["to"] == acc
+            or a["to"] not in db["accounts"]
+        ):
+            raise ValueError("需要不同的收款账户")
+    db["audit"].append(
+        dict(a, action=action, account=acc, at=datetime.now().isoformat())
+    )
+
+
+def balances(db, items, day):
+    """从各自日初锚点计算余额，历史导入不重复影响余额。"""
+    result = {}
+    for k, a in db["accounts"].items():
+        if a["date"] > day:
+            continue
+        n = a["fen"]
+        for x in items:
+            if (
+                not a["date"] <= x["time"][:10] <= day
+                or x["issues"]
+                or x.get("action") == "重复"
+            ):
+                continue
+            if x["account"] == k:
+                n += x["fen"] * (-1 if x["kind"] in ("支出", "转出") else 1)
+            if x.get("action") == "转账" and x["to"] == k:
+                n += x["fen"]
+        result[k] = n
+    return result
+
+
+def official(db, path, channel):
+    """读取官方明细表头后的有效行，未知格式整批报错。"""
+    p = Path(path)
+    if p.suffix.lower() == ".xlsx":
+        from openpyxl import load_workbook
+
+        book = load_workbook(p, read_only=True, data_only=True)
+        data = list(book.active.values)
+        book.close()
+    else:
+        raw = p.read_bytes()
+        try:
+            s = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            s = raw.decode("gb18030")
+        data = list(csv.reader(io.StringIO(s)))
+    header = None
+    before = len(db["events"])
+    skipped = 0
+    for line in data:
+        vals = [str(v if v is not None else "").strip() for v in line]
+        if "交易时间" in vals and "收/支" in vals:
+            header = vals
+            continue
+        if not header or not any(vals):
+            continue
+        d = dict(zip(header, vals))
+        state = d.get("当前状态", d.get("交易状态", ""))
+        if state in ("已关闭", "交易关闭", "支付失败", "等待付款", "交易失败"):
+            skipped += 1
+            continue
+        if not re.search("成功|已收款|已转账|已退款|已支付|退款\\(", state):
+            raise ValueError("未识别交易状态，请核对文件")
+        kind = d["收/支"]
+        if "退款" in (d.get("交易类型", "") + d.get("交易分类", "")) and kind != "支出":
+            kind = "退款"
+        if kind not in KINDS:
+            skipped += 1
+            continue
+        ingest(
+            db,
+            dict(
+                time=d["交易时间"],
+                merchant=d["交易对方"],
+                amount=d.get("金额(元)", d.get("金额")),
+                kind=kind,
+                account=d.get("支付方式", d.get("收/付款方式", "")),
+                channel=channel,
+                id=d.get("交易单号", d.get("交易订单号")),
+            ),
+            "官方",
+        )
+    if not header:
+        raise ValueError("未识别官方表头")
+    return dict(新增=len(db["events"]) - before, 跳过=skipped)
