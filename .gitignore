@@ -1,0 +1,10 @@
+.codex/
+__pycache__/
+*.vault
+*.lock
+*.apk
+*.jks
+doc/
+*.bak
+*.csv
+*.xlsx
