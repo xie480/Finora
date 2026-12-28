@@ -1,77 +1,105 @@
 <h1 align="center">Finora</h1>
 
 <p align="center">
-  <strong>手机采集 · 本地加密账本 · 通俗财务分析</strong><br>
-  <a href="https://github.com/xie480/Finora/releases">Releases</a> · <a href="skills/finora/SKILL.md">Skill</a> · <a href="LICENSE">MIT License</a>
+  <strong>随手消费，自动记账；本地掌握自己的财务状况。</strong><br>
+  Android · Windows · Cloudflare Workers · Codex / Dots Skill
+</p>
+<p align="center">
+  <a href="skills/finora/SKILL.md">Skill</a> ·
+  <a href="relay/README.md">跨网部署指南</a> ·
+  <a href="LICENSE">MIT License</a>
 </p>
 
-Finora 是面向 Dots 的本地优先个人理财助手。手机负责采集经用户授权、可识别的交易通知；电脑在线后同步至加密账本。即使不安装手机端，也可通过历史账单或手工录入开始使用。首版支持人民币、一台 Windows 电脑与一部 Android 8.1 以上手机。
+Finora 是面向个人的本地优先理财助手。手机采集授权范围内的交易通知，电脑维护加密账本，AI 协助整理账单、核对实际资金来源、分析消费习惯和预算。手机与电脑可以处于不同网络，不需要暴露家庭宽带端口；电脑离线时，手机保留待传记录，网络恢复后继续补传。
 
-## 功能概览
+## 核心功能
 
 | 模块 | 功能 |
 | --- | --- |
-| 交易采集 | 白名单交易通知解析、加密离线队列、配对同步和重复识别 |
-| 财务档案 | 多账户余额、真实资金来源、历史明细导入、动态就业及收入档案 |
-| 账目治理 | 支付渠道与账户分离、转账、退款、重复记录关联、人工核对和纠错 |
-| 消费洞察 | 日周月报告、历史消费习惯、用途分类与数据滞后提示 |
-| 理财提醒 | 日均超支、月内节奏、续费余额、小额累积、购买时机、储蓄目标、收入延迟和重复订阅 |
-| 数据保护 | 本地加密存储、备份恢复、配对撤销；无公网服务及云端账本 |
+| 交易采集 | 从支持的微信、支付宝及部分银行卡交易通知中提取收支；支持手工记账与官方账单导入 |
+| 跨网同步 | 局域网优先、Cloudflare Workers + D1 密文中继、离线队列、持久重试、入账后认证回执 |
+| 加密账本 | Windows 本机加密存储；V2 使用 SQLite 密文容器，支持备份、恢复和审计 |
+| 财务档案 | 多账户余额、真实资金来源、历史消费习惯、就业与收入档案 |
+| 智能分类 | 区分收入、支出、转账、退款与疑似重复，保留人工核对入口 |
+| 理财洞察 | 日、周、月收支，预算趋势、固定支出、订阅、消费异常及储蓄目标；以通俗中文呈现 |
+| Agent 协作 | Codex / Dots 在本人授权下通过本机 Skill 查询和分析，不需要把完整账本上传云端 |
 
-## 运行与验证状态
+## 工作方式
 
-本地首版已通过六项合成数据集成测试（包含 Java 客户端与 Windows 回环接收端的实际通信），Android APK 已真实编译并通过 v2/v3 测试签名校验。**APK 是测试构建，不是正式商店签名版本**。当前通知模板仅覆盖微信、支付宝、招商银行部分格式；真实手机通知、跨设备局域网、后台离线补传和 Dots 实际调度仍需单独验收。
+```mermaid
+flowchart LR
+    A["Android 交易通知"] --> Q["本机待传队列"]
+    Q -->|可信局域网可用| W["Windows FinoraSync"]
+    Q -->|跨网 HTTPS 密文| C["Cloudflare Workers / D1"]
+    C --> W
+    W --> B["本机加密账本"]
+    B --> S["本机 Finora Skill"]
+    S --> U["本人授权的 AI 分析"]
+    W -->|认证入账回执| Q
+```
 
-Finora 不代理支付、转账、投资或交易，不保证收益。账单与账户实际余额优先于通知推断。
+中继只暂存传输密文和必要协议元数据，账本保存在 Windows；重复投递由账本去重，手机收到电脑认证的入账回执后才清除待传项目。Windows 同步程序可独立于 Dots 运行，并可由当前 Windows 用户显式开启登录自启。
 
-## 从一笔合成消费开始
+## 快速开始
 
-在 PowerShell 7 打开仓库根目录，使用 Python 3.11 以上版本。以下命令在 D 盘新建独立环境和示例账本。已有同名账本时 init 会拒绝覆盖。
+### 1. 初始化本机账本
+
+在仓库根目录使用 PowerShell 7 与 Python 3.11+，创建独立环境：
 
 ```powershell
 python -m venv D:\Codex\Finora\venv
 $py = 'D:\Codex\Finora\venv\Scripts\python.exe'
 & $py -m pip install -r skills/finora/requirements.txt
 Set-Location skills/finora
-& $py -B -X utf8 scripts/finora.py init --vault D:\Codex\Finora\demo.vault
-& $py -B -X utf8 scripts/finora.py account --vault D:\Codex\Finora\demo.vault
+& $py -B -X utf8 scripts/finora.py init --vault D:\Finora\book.vault
+& $py -B -X utf8 scripts/finora.py account --vault D:\Finora\book.vault
 ```
 
-按提示在终端输入独立口令。account 要求一行 JSON，可用下方合成数据。
+按终端提示安全设置口令并录入账户。以下为合成示例：
 
 ```json
 {"name":"零钱","balance":"500.00","date":"2026-01-01","confirmed":true}
 ```
 
-继续运行同一条命令，把 account 换成 entry。下面这笔饭钱通过微信付，从零钱扣。
+已有微信、支付宝官方账单可按 [操作表](skills/finora/references/commands.md) 导入，帮助初始化消费习惯。只用手工记账或历史账单亦可，无须安装手机端。
 
-```json
-{"id":"meal-1","time":"2026-01-02T12:00","merchant":"合成面馆","channel":"微信","account":"零钱","kind":"支出","amount":"15.20"}
-```
+### 2. 连接手机与电脑
 
-用 reconcile 输入 `{"name":"零钱","actual":"484.80"}`，预期差额为 0 分。日、周、月报告仅统计当前期间。其他操作见 [命令和配对指南](skills/finora/references/commands.md)。[Skill 入口](skills/finora/SKILL.md) 可随整个 skills/finora 目录一起使用。没有自动安装或注册 Dots 任务。
+- 局域网模式：按操作表执行 pair 和 listen，无须公网中继。
+- 跨网模式：按 [V2 部署指南](relay/README.md) 部署自己的 Workers 与 D1，构建 Windows 同步工具与 Android APK，使用电脑生成的一次性配对码完成配对。
+- 登录自启：在本人确认后使用 FinoraSync 的 enable 命令，切勿把口令、登记令牌、配对码写进聊天或仓库。
+- 手机后台：部分厂商的电池管理会冻结应用；可为 Finora 单独允许后台运行，实际调度仍受系统节电策略影响。
 
-## 本机构建与测试
+### 3. 使用 Skill
 
-从仓库根目录在 PowerShell 7 运行。build.ps1 使用本机 JDK 25、Android Platform 35 和 Build Tools 36.1.0。只生成本机测试签名，输出路径见命令末尾。签名密钥仅用于调试，不用于发布。
+将整个 [skills/finora](skills/finora) 目录安装到支持 Skills 的 Agent 环境。每个命令必须使用同一账本路径，密码只在本人认可的本地安全通道输入。可以询问：
+
+- 本周花了多少钱？哪类开销比平时偏高？
+- 一笔微信支付实际从哪张卡扣款？有没有疑似重复扣费？
+- 月末预计还能剩多少钱？距离储蓄目标还有多少？
+
+## 构建与测试
 
 ```powershell
-./build.ps1 -Sdk E:\AndroidSDK -Root D:\Codex\Finora
-$env:TMP = 'D:\Codex\Finora'
-$env:TEMP = $env:TMP
-& D:\Codex\Finora\venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests -v
+./build.ps1 -Sdk E:\AndroidSDK -Root D:\Codex\Finora\v2\apk
+./build-windows.ps1 -Root D:\Codex\Finora\v2\windows
+python -B -X utf8 -m unittest discover -s tests -v
 ```
 
-## 数据边界
+中继依赖安装、测试、部署与 Windows 构建依赖详见 [跨网部署指南](relay/README.md)。Android 构建目前使用本机调试签名，不是正式商店签名；Windows 请保留整个 FinoraSync 目录。
 
-通知访问属于系统级广泛授权。应用先检查包名，只有微信、支付宝和招商银行的指定标题和完整交易格式才会进入解析。无法验证推送的真实性，聊天同名、厂商限制、通知折叠、脱敏或格式变化都可能导致误记或漏记。以账单和实际余额核对。手机离线时请勿清除应用数据。
+### V2 验收状态
 
-电脑仅在 listen 运行期间接收，手机与电脑共享随机密钥。仅在可信私网使用。配对码长期有效，泄漏后停止监听、revoke 并重新配对。备份与主账本同等敏感，口令遗失无法恢复。不要将明细、口令或配对码传给云端助手。没有支付、转账或投资接口。
+- 已通过工具链回归、真实 Cloudflare Workers / D1 部署和 Windows 与 Android 真机跨网络通信。
+- 已通过合成交易在电脑离线、手机断网恢复、锁屏后台重试、回执滞后及重复投递场景的验收，确认无重复入账。
+- Windows 自然重启后的登录自启尚待实测；手机重启、实际支付通知覆盖率、长期大账本压测及独立安全审计未完成。测试使用合成流水，不代表已验证所有真实银行卡或支付通知格式。
 
-## 参考
+## 数据与使用边界
 
-独立实现，仅参考 [Actual Budget 的本地优先模式](https://github.com/actualbudget/actual)、[Firefly III 的分类规则](https://github.com/firefly-iii/docs/blob/main/docs/docs/how-to/firefly-iii/features/rules.md)、[Beancount 的账户记账思路](https://github.com/beancount/beancount) 和 [BookKeep 的导入及通知核对流程](https://github.com/mealcomes/BookKeep)。未复制上述项目代码、素材或分发其二进制文件。Android 接口依据 [NotificationListenerService](https://developer.android.com/reference/android/service/notification/NotificationListenerService)、[Keystore](https://developer.android.com/privacy-and-security/keystore) 与 [JobScheduler](https://developer.android.com/reference/android/app/job/JobScheduler)。
+Finora 不执行支付、转账或投资交易；不会读取支付应用数据库、短信、验证码或其他私人目录。通知有可能遗漏、重复或格式变化，账户实际余额仍须对账。配置和中继凭据不得提交到 GitHub。个人财务数据默认只在本机处理，未经授权不上传、不展示完整流水；中继仍能观察网络元数据，且密文传输不等于匿名或无风险。备份采用加密文件并独立保管口令。
 
-## License
+## 参考及许可
 
-[MIT](LICENSE) · [第三方说明](THIRD_PARTY_NOTICES.md)
+设计参考 [Actual Budget](https://github.com/actualbudget/actual)、[Firefly III](https://github.com/firefly-iii/firefly-iii)、[Beancount](https://github.com/beancount/beancount) 与 [BookKeep](https://github.com/mealcomes/BookKeep)；独立实现，依赖与第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+[MIT License](LICENSE)
