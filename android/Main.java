@@ -96,6 +96,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
     @Override public void onResume() {
         super.onResume();
         prefs.registerOnSharedPreferenceChangeListener(this);
+        Relay.STORE.execute(()->Upload.wake(getApplicationContext()));
         onSharedPreferenceChanged(prefs,"");
     }
 

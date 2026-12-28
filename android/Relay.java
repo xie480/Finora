@@ -15,7 +15,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class Relay {
     static final String ALIAS="finora-v1", CONFIG="device", PREFIX="event-";
     static final ExecutorService STORE=Executors.newSingleThreadExecutor();
-    static final ExecutorService NET=Executors.newSingleThreadExecutor();
+    static final ScheduledExecutorService NET=Executors.newSingleThreadScheduledExecutor();
     static final int BATCH=32;
     final SharedPreferences prefs;
     final SecretKey key;
