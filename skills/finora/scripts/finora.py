@@ -26,6 +26,8 @@ def positive(n):
 
 def execute(db, op, a):
     """处理一次已授权操作，写入前检查业务字段。"""
+    if op in ("pair", "revoke") and (db["device"] or {}).get("relay"):
+        raise ValueError("请先使用 FinoraSync revoke 撤销中继设备")
     if op == "account":
         name = a["name"].strip()
         day = date.fromisoformat(a["date"])
