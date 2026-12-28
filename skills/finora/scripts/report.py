@@ -92,6 +92,7 @@ def report(db, params):
                 and month.isoformat() <= x["time"][:10] <= day
                 and (
                     x["issues"]
+                    or x["review_notes"]
                     or x["category"] == "工资"
                     or salary["min"] <= x["fen"] <= salary["max"]
                 )
@@ -130,6 +131,7 @@ def report(db, params):
         支出分类=cats,
         账户余额=bal,
         待确认=sum(bool(x["issues"]) for x in allrows),
+        待分类或关联=sum(bool(x["review_notes"]) for x in allrows),
         最近同步=db["sync"],
         提示="手机可能离线，先补传再核对"
         if not fresh

@@ -11,7 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 from decimal import InvalidOperation
 from cryptography.exceptions import InvalidTag
-from ledger import ingest, approve, rows, balances, money, official
+from ledger import ingest, approve, rows, balances, money, official, refresh_review_policy
 from report import report
 from vault import transaction
 
@@ -94,7 +94,11 @@ def execute(db, op, a):
     elif op == "report":
         return report(db, a)
     elif op == "review":
-        return [x for x in rows(db).values() if a.get("all") or x["issues"]]
+        return [x for x in rows(db).values() if a.get("all") or x["issues"] or (a.get("classification") and x["review_notes"])]
+    elif op == "refresh-review":
+        if a.get("confirmed") is not True:
+            raise ValueError("本人确认后才更新派生审查状态")
+        return refresh_review_policy(db)
     elif op == "audit":
         return db["audit"]
     elif op == "reconcile":
@@ -128,7 +132,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command",
-        choices="init account entry import confirm profile plan report review audit reconcile pair revoke status backup restore listen".split(),
+        choices="init account entry import confirm profile plan report review refresh-review audit reconcile pair revoke status backup restore listen".split(),
     )
     parser.add_argument(
         "--vault", type=Path, default=Path.home() / "Finora" / "book.vault"
@@ -159,7 +163,7 @@ def main():
     a = {}
     if (
         op
-        in "account entry import confirm profile plan report review reconcile".split()
+        in "account entry import confirm profile plan report review refresh-review reconcile".split()
     ):
         raw = (
             input("输入 JSON（可选参数留空） > ")

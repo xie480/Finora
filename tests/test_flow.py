@@ -178,7 +178,7 @@ class TestFlow(unittest.TestCase):
                 self.assertFalse(db["events"])
 
     def test_links(self):
-        """转账、退款、重复和待确认收入不虚增现金流。"""
+        """转账、退款、重复和未分类但资金明确的收入正确核算。"""
         db = book()
 
         def add(i, **kw):
@@ -201,10 +201,10 @@ class TestFlow(unittest.TestCase):
         add("f", kind="收入")
         add("g", account="未知")
         self.assertEqual(
-            balances(db, rows(db).values(), DAY), {"零钱": 7740, "卡": 11230}
+            balances(db, rows(db).values(), DAY), {"零钱": 8970, "卡": 11230}
         )
         self.assertEqual(
-            report(db, {})["已发生"], {"支出": 1230, "收入": 0, "退款": 200}
+            report(db, {})["已发生"], {"支出": 1230, "收入": 1230, "退款": 200}
         )
         self.assertFalse(db["profile"])
         learned = add("h", amount=11)

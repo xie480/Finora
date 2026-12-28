@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import io
+from collections import defaultdict
 import re
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -55,6 +56,8 @@ def empty():
 
 def classify(db, e):
     """从同商户人工标注、金额与时段返回类别、依据和启发式分值。"""
+    if e["kind"] == "收入":
+        return "待分类", "收支方向明确，用途待分类", 0
     if e["kind"] != "支出":
         return e["kind"], "方向", 1
     h = stamp(e["time"]).hour
@@ -100,35 +103,118 @@ def ingest(db, r, source):
             raise ValueError("同编号内容冲突")
         return key
     cat, reason, score = classify(db, e)
-    issues = []
-    if e["account"] not in db["accounts"]:
-        issues.append("资金账户")
-    if e["kind"] == "收入":
-        issues.append("这笔收入来自哪里？是否固定？")
-    if e["kind"] in ("退款", "转入", "转出"):
-        issues.append("关联原交易或确认转账")
-    for i, x in db["events"].items():
-        if (
-            x["fen"] == e["fen"]
-            and x["kind"] == e["kind"]
-            and abs(t - stamp(x["time"])) <= WINDOW
-        ):
-            issues.append("疑似重复 " + i)
-            break
-    db["events"][key] = dict(
-        e, category=cat, reason=reason, confidence=score, issues=issues
+    db["events"][key] = dict(e, category=cat, reason=reason, confidence=score)
+    # 保存派生审查状态；读取仍按同一规则投影，以兼容旧版本常驻进程。
+    projected = project_reviews(db)[key]
+    db["events"][key].update(
+        issues=projected["issues"], review_notes=projected["review_notes"]
     )
     return key
 
 
+def resolve_account(db, label, state=""):
+    """只映射唯一、明确的已建账户，不因来源不明而猜测资金渠道。"""
+    label = (label or "").strip()
+    if label in ("/", "-", "--", "无"):
+        label = ""
+    if label in db["accounts"]:
+        return label
+    if label in ("零钱", "微信零钱") or (not label and state in ("已存入零钱", "已转入零钱")):
+        names = [x for x in ("零钱", "微信零钱") if x in db["accounts"]]
+        return names[0] if len(names) == 1 else label
+    if label in ("余额", "支付宝余额"):
+        names = [x for x in ("余额", "支付宝余额") if x in db["accounts"]]
+        return names[0] if len(names) == 1 else label
+    # 只去除明确的借记/储蓄卡掩码。不同尾号的已建卡不能被合并猜测。
+    matched = re.fullmatch(r"(.+?)(?:储蓄卡|借记卡)?[（(][*＊0-9]{2,}[)）]", label)
+    if matched:
+        bank = matched.group(1).strip()
+        candidates = [x for x in db["accounts"] if x == bank or x.startswith(bank + "（") or x.startswith(bank + "(")]
+        if len(candidates) == 1 and candidates[0] == bank:
+            return bank
+    return label
+
+
+def duplicate_candidate(current, previous):
+    """同额同时间不足以判重复；不同官方交易编号属于独立已记流水。"""
+    if current["source"] == previous["source"] == "官方" and current["channel"] == previous["channel"]:
+        return False
+    if current["source"] == previous["source"] == "手工" and current["channel"] == previous["channel"]:
+        return False
+    return (
+        current["account"] and current["account"] == previous["account"]
+        and current["merchant"] not in ("未知", "", "/", "-")
+        and current["merchant"] == previous["merchant"]
+        and current["kind"] == previous["kind"]
+        and current["fen"] == previous["fen"]
+        and abs(stamp(current["time"]) - stamp(previous["time"])) <= WINDOW
+    )
+
+
+def project_reviews(db):
+    """将资金核实阻塞和可选分类/退款关联分开，不改原始事件。"""
+    index = defaultdict(list)
+    suppressed = {a["id"] for a in db["audit"] if a.get("action") == "重复" and "id" in a}
+    out = {}
+    for key, event in db["events"].items():
+        x = dict(event, id=key)
+        x["account"] = resolve_account(db, x["account"])
+        x["issues"] = []
+        x["review_notes"] = []
+        if x["account"] not in db["accounts"]:
+            x["issues"].append("资金账户")
+        if x["kind"] == "收入" and x["category"] == "收入":
+            x.update(category="待分类", reason="收支方向明确，用途待分类", confidence=0)
+        if x["category"] in ("待分类", "未分类") or "用途待分类" in x["category"]:
+            x["review_notes"].append("用途待分类")
+        if x["kind"] == "退款":
+            x["review_notes"].append("退款待关联原支出")
+        if x["kind"] in ("转入", "转出"):
+            x["issues"].append("确认内部转账两侧")
+        fingerprint = (x["kind"], x["account"], x["merchant"], x["fen"])
+        for old in reversed(index[fingerprint]):
+            if duplicate_candidate(x, old):
+                x["issues"].append("疑似重复 " + old["id"])
+                break
+        if key not in suppressed:
+            index[fingerprint].append(x)
+        out[key] = x
+    return out
+
+
 def rows(db):
-    """按审计顺序投影有效账目，保留原始事件。"""
-    out = {i: dict(x, id=i) for i, x in db["events"].items()}
+    """按审计顺序投影有效账目，保留原始事件及人工确认结果。"""
+    out = project_reviews(db)
     for a in db["audit"]:
         if "id" in a:
             x = out[a["id"]]
-            x.update(a, issues=[], reason="人工确认", confidence=1)
+            x.update(a, issues=[], review_notes=[], reason="人工确认", confidence=1)
     return out
+
+
+def refresh_review_policy(db):
+    """持久化未人工确认的派生审查字段，不修改原始事件或已有人工审计。"""
+    projected = project_reviews(db)
+    approved = {a["id"] for a in db["audit"] if "id" in a}
+    before = sum(bool(x.get("issues")) for k, x in db["events"].items() if k not in approved)
+    changed = 0
+    fields = ("category", "reason", "confidence", "issues", "review_notes")
+    for key, x in db["events"].items():
+        if key in approved:
+            continue
+        adjusted = {field: projected[key][field] for field in fields}
+        if any(x.get(field) != value for field, value in adjusted.items()):
+            x.update(adjusted)
+            changed += 1
+    final = rows(db)
+    result = dict(
+        修正=changed, 原阻塞=before,
+        待核对=sum(bool(x["issues"]) for x in final.values()),
+        待分类或关联=sum(bool(x["review_notes"]) for x in final.values()),
+    )
+    if changed:
+        db["audit"].append(dict(review_policy="cashflow-v2", summary=result, at=datetime.now().isoformat()))
+    return result
 
 
 def approve(db, a):
@@ -156,10 +242,8 @@ def approve(db, a):
     if action == "确认" and (
         link
         or x["kind"] in ("转入", "转出", "退款")
-        or x["kind"] == "收入"
-        and a.get("category", "收入") == "收入"
     ):
-        raise ValueError("请确认收入类别、退款或转账关系")
+        raise ValueError("请确认退款或转账关系")
     if action == "重复" or action == "退款" or link:
         y = items[link]
         if y is x or y["issues"] or y.get("action") == "重复":
@@ -259,7 +343,7 @@ def official(db, path, channel):
             skipped += 1
             continue
         if not re.fullmatch(
-            r"交易成功|支付成功|转账成功|退款成功|收款成功|已收款|已转账|已退款|已支付|已全额退款|已到账|已转入零钱|已存入零钱|已退款.*|已全额退款.*|已部分退款.*",
+            r"交易成功|支付成功|转账成功|退款成功|收款成功|已收款|已转账|已支付|已到账|已转入零钱|已存入零钱|已退款.*|已全额退款.*|已部分退款.*|对方已收钱|对方已退还",
             state,
         ):
             raise ValueError("未识别交易状态，请核对文件")
@@ -269,19 +353,39 @@ def official(db, path, channel):
         if kind not in KINDS:
             skipped += 1
             continue
-        ingest(
+        raw_account = d.get("支付方式", d.get("收/付款方式", ""))
+        account = resolve_account(db, raw_account, state)
+        typ = d.get("交易类型", d.get("交易分类", ""))
+        if kind in ("收入", "支出") and typ in ("零钱充值", "零钱提现", "余额充值", "余额提现"):
+            kind = "转入" if kind == "收入" else "转出"
+        ident = d.get("交易单号", d.get("交易订单号"))
+        key = hashlib.sha256(("官方|" + channel + "|" + ident).encode()).hexdigest()[:24]
+        previous = db["events"].get(key)
+        # 旧版本存储的是原始付款方式；兼容其重复导入，不改已存在的原始字段。
+        if previous and (previous["account"] == raw_account or resolve_account(db, previous["account"], state) == account):
+            account = previous["account"]
+        key = ingest(
             db,
             dict(
                 time=d["交易时间"],
                 merchant=d["交易对方"],
                 amount=d.get("金额(元)", d.get("金额")),
                 kind=kind,
-                account=d.get("支付方式", d.get("收/付款方式", "")),
+                account=account,
                 channel=channel,
-                id=d.get("交易单号", d.get("交易订单号")),
+                id=ident,
             ),
             "官方",
         )
+        event = db["events"][key]
+        # 账单类型是原始凭据，不猜测工资或具体收入用途。
+        if kind == "收入" and event["category"] in ("收入", "待分类", "未分类"):
+            if typ == "微信红包":
+                event.update(category="红包收入", reason="官方交易类型", confidence=1)
+            elif typ == "群收款":
+                event.update(category="群收款（用途待分类）", reason="官方交易类型", confidence=1)
+            elif typ == "转账":
+                event.update(category="转账收入（用途待分类）", reason="官方交易类型", confidence=1)
     if not header:
         raise ValueError("未识别官方表头")
     return dict(新增=len(db["events"]) - before, 跳过=skipped)

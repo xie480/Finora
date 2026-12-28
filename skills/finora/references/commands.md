@@ -8,8 +8,9 @@ Windows PowerShell 7，位于 skills/finora。所有例子均为合成数据。�
 |account|`{"name":"零钱","balance":"500.00","date":"2026-01-01","confirmed":true}`，同名会重设日初锚点，保留审计|
 |entry|`{"id":"manual-001","time":"2026-01-02T12:10:00","channel":"微信","account":"零钱","amount":"15.20","merchant":"合成面馆","kind":"支出"}`，重试复用输入编号。后续 confirm 的 id 和 link 必须使用 entry 返回或 review 显示的 24 位账内编号，不能使用 manual-001。方向支持支出、收入、退款、转出、转入。未知账户填空字符串|
 |import|`{"channel":"微信","path":"D:/合成.xlsx"}`，微信或支付宝官方明细 CSV、XLSX，先在本机解压，勿提供密码。仅导入有明确方向的成功明细，非收支行需人工核对。账户名与付款方式精确匹配。先导入至少四周建立习惯基线|
-|review|`{}` 待确认，`{"all":true}` 查看全部及编号、来源、分类依据，仅限必要时|
-|confirm|`{"id":"编号","account":"零钱","category":"餐饮"}`，收入必须指定具体类别。确认疑似重复为独立消费前核实双方。纠错会影响同商户近似金额或时段的新记录|
+|review|`{}` 只查看阻塞核算项，`{"classification":true}` 另含非阻塞的分类/退款关联，`{"all":true}` 全部流水；仅本机且按需读取|
+|refresh-review|`{"confirmed":true}` 按当前规则校正旧账本派生审查状态并留下审计；先做加密备份，原始交易与人工决定不变|
+|confirm|`{"id":"编号","account":"零钱","category":"餐饮"}`，收入用途允许暂不分类，后续可确认具体类别。确认疑似重复为独立消费前核实双方。纠错会影响同商户近似金额或时段的新记录|
 |confirm|`{"id":"重复项","action":"重复","link":"保留项"}` 或 `{"id":"退款项","action":"退款","link":"原支出"}`，先确认被关联项|
 |confirm|`{"id":"转出项","action":"转账","to":"卡"}` 同时记两侧，收款记录再用 `{"id":"转入项","action":"转账","link":"转出项"}`，只做账内关联|
 |reconcile|`{"name":"零钱","actual":"484.80"}` 返回实际减账面，查漏后手工 entry，不自动补差|
