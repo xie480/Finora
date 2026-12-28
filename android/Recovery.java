@@ -11,6 +11,7 @@ public final class Recovery extends BroadcastReceiver {
             // 更新后旧版 71 可能仍处于系统失败退避，按新策略重新建立联网任务。
             context.getSystemService(android.app.job.JobScheduler.class).cancel(Retry.NOW);
             CaptureRecovery.restore(context);
+            ForegroundCapture.startIfEnabled(context);
             Upload.wake(context);
         }
     }

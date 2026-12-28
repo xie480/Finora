@@ -16,7 +16,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
     LinearLayout body;
     EditText host,secret;
     TextView count,status;
-    Button send;
+    Button send, foreground;
     SharedPreferences prefs;
 
     /** 用密度无关尺寸计算实际像素。 */
@@ -61,7 +61,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
         scroll.addView(body);
         setContentView(scroll);
         label("Finora",38).setTypeface(Typeface.SERIF);
-        label("私密账本   /   通知同步",15);
+        label("陪你把日常收支悄悄记下来",15);
         count=label("",32);
         status=label("",16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -89,7 +89,11 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
         grant.setText("管理通知访问权限");
         grant.setOnClickListener(v->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         body.addView(grant);
-        label("系统授权范围包括其他通知。Finora 仅解析微信、支付宝和招商银行的指定交易模板。配对后会自动补传，撤销权限可停止新采集。",15);
+        foreground=new Button(this);
+        foreground.setOnClickListener(v->toggleForeground());
+        body.addView(foreground);
+        label("常驻通知仅显示监听状态，不展示交易内容；可随时关闭。",14);
+        label("系统通知权限涵盖其他通知。Finora 仅处理受支持的微信、支付宝、招商银行和工商银行交易模板，不会读取短信历史；配对后自动补传。撤销通知监听权限可停止采集。",15);
     }
 
     /** 前台期间订阅状态变化。 */
@@ -97,6 +101,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
         super.onResume();
         prefs.registerOnSharedPreferenceChangeListener(this);
         CaptureRecovery.restore(this);
+        ForegroundCapture.startIfEnabled(this);
         Relay.STORE.execute(()->Upload.wake(getApplicationContext()));
         onSharedPreferenceChanged(prefs,"");
     }
@@ -111,10 +116,46 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
     @Override public void onSharedPreferenceChanged(SharedPreferences p,String key) {
         int n=0;
         for(String k:p.getAll().keySet()) if(k.startsWith(Relay.PREFIX)) n++;
-        count.setText("待同步  "+n+" 笔");
+        count.setText("等着同步的账单  "+n+" 笔");
         long last=p.getLong("last",0);
-        status.setText((Upload.allowed(this)?(Capture.connected?"通知监听已连接":"通知已授权，等待恢复"):"通知未授权")+" · "+p.getString("state","尚未配对")+"\n最近回执  "+(last==0?"暂无":new Date(last))+"\n"+p.getString("error",""));
+        status.setText((Upload.allowed(this)?(Capture.connected?"小账本值班中 · 监听已连接":"暂时没连上，正在恢复监听"):"还未开启通知监听")+" · "+p.getString("state","尚未配对")+"\n最近回执  "+(last==0?"暂无":new Date(last))+"\n"+p.getString("error",""));
+        foreground.setText(ForegroundCapture.enabled(this)
+            ?(ForegroundCapture.running?"关闭常驻通知 · 运行中":"关闭常驻通知 · 等待恢复")
+            :"开启常驻通知");
         send.setText(p.contains(Relay.CONFIG)?"同步或重新配对":"配对并同步");
+    }
+
+    /** 用户主动启用或关闭常驻通知。 */
+    void toggleForeground() {
+        if(ForegroundCapture.enabled(this)) {
+            ForegroundCapture.setEnabled(this,false);
+            onSharedPreferenceChanged(prefs,"");
+            return;
+        }
+        if(!Upload.allowed(this)) {
+            Toast.makeText(this,"请先允许通知监听权限",Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(android.os.Build.VERSION.SDK_INT>=33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},75);
+            return;
+        }
+        enableForeground();
+    }
+
+    private void enableForeground() {
+        if(!Upload.allowed(this) || !ForegroundCapture.visibleNotificationAllowed(this)) {
+            Toast.makeText(this,"请允许 Finora 显示监听状态通知",Toast.LENGTH_LONG).show();
+            return;
+        }
+        ForegroundCapture.setEnabled(this,true);
+        onSharedPreferenceChanged(prefs,"");
+    }
+
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results) {
+        super.onRequestPermissionsResult(request,permissions,results);
+        if(request==75 && results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED) enableForeground();
     }
 
     /** 校验配对参数并异步发送，失败时保留所有未确认记录。 */

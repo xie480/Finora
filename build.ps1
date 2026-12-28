@@ -12,7 +12,8 @@ $files=(Get-ChildItem "$PSScriptRoot\android\*.java").FullName
 javac -encoding UTF-8 --release 11 -classpath $android -d "$out\classes" $files
 jar cf "$out\app.jar" -C "$out\classes" .
 & "$tools\d8.bat" --min-api 27 --lib $android --output "$out\dex" "$out\app.jar"
-& "$tools\aapt2.exe" link -I $android --manifest "$PSScriptRoot\android\AndroidManifest.xml" -o "$out\base.apk"
+& "$tools\aapt2.exe" compile --dir "$PSScriptRoot\android\res" -o "$out\resources.zip"
+& "$tools\aapt2.exe" link -I $android --manifest "$PSScriptRoot\android\AndroidManifest.xml" -R "$out\resources.zip" --auto-add-overlay -o "$out\base.apk"
 jar uf "$out\base.apk" -C "$out\dex" classes.dex
 & "$tools\zipalign.exe" 4 "$out\base.apk" "$out\aligned.apk"
 $key="$Root\debug.jks"
