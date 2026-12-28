@@ -130,11 +130,19 @@ def poll(path, password, cfg):
     """认证消息和所属设备，原子写账成功后才返回端到端回执。"""
     items = request(cfg["url"], "pull", cfg["token"], {})["items"]
     key = bytes.fromhex(cfg["key"])
+    rejected = 0
     for item in items:
         mid = item["mid"]
         tag = cfg["id"] + ":" + mid
-        frame = base64.urlsafe_b64decode(item["body"] + "===")
-        data = AESGCM(key).decrypt(frame[:12], frame[12:], ("event:" + tag).encode())
+        try:
+            frame = base64.urlsafe_b64decode(item["body"] + "===")
+            data = AESGCM(key).decrypt(
+                frame[:12], frame[12:], ("event:" + tag).encode()
+            )
+        except (ValueError, InvalidTag):
+            # 损坏的单条密文不签回执，也不能挡住同批合法事件。
+            rejected += 1
+            continue
         event = json.loads(data)
         if event["id"].replace("-", "") != mid:
             raise ValueError("事件标识不匹配")
@@ -148,12 +156,14 @@ def poll(path, password, cfg):
                 db["sync"] = datetime.now().isoformat()
         receipt = seal(key, "ack:" + tag, b"OK")
         request(cfg["url"], "ack", cfg["token"], dict(mid=mid, box=receipt))
+    if rejected:
+        raise InvalidTag
     return len(items)
 
 
 def startup(path, password, enable):
     """显式启用当前用户登录运行，DPAPI 仅允许本机用户解锁。"""
-    secret = path.with_suffix(".dpapi")
+    secret = path.with_name(path.name + ".dpapi")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as reg:
         if enable:
             if not getattr(sys, "frozen", False):
@@ -233,7 +243,11 @@ def main():
 
         ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 0)
         pw = win32crypt.CryptUnprotectData(
-            path.with_suffix(".dpapi").read_bytes(), str(path).encode(), None, None, 1
+            path.with_name(path.name + ".dpapi").read_bytes(),
+            str(path).encode(),
+            None,
+            None,
+            1,
         )[1].decode()
     else:
         pw = os.environ.get("FINORA_PASSWORD") or getpass.getpass("账本口令 > ")

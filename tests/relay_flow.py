@@ -202,6 +202,15 @@ def test(tmp):
             finally:
                 lan.terminate()
         assert len(cli("review", dict(all=True))) == 1
+        # 独立坏密文不能阻止其后的正常事件，坏记录不应被签收。
+        corrupt = dict(bad, id=str(uuid.uuid4()))
+        valid = dict(msg, id=str(uuid.uuid4()))
+        assert java(corrupt) == "false"
+        assert java(valid) == "false"
+        pc("once", fail=True)
+        assert java(valid) == "true"
+        assert java(corrupt) == "false"
+        assert len(cli("review", dict(all=True))) == 2
         backup = tmp / "copy.bak"
         cli("backup", {}, "--file", backup)
         pc("revoke")

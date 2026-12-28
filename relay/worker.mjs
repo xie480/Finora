@@ -38,7 +38,7 @@ async function handle(req, env) {
   const denied = () => reply({}, 403);
   if (url.pathname === "/register") {
     if (!env.ADMIN_HASH || hash !== env.ADMIN_HASH) return denied();
-    if (!ID.test(b.id) || ![b.pc,b.mobile,b.ticket].every(x => HEX.test(x)) ||
+    if (typeof b.id !== 'string' || typeof b.box !== 'string' || !ID.test(b.id) || ![b.pc,b.mobile,b.ticket].every(x => typeof x === 'string' && HEX.test(x)) ||
         new Set([b.pc,b.mobile,b.ticket]).size !== 3 || !BOX.test(b.box)) return reply({},400);
     const r = await sql("INSERT OR IGNORE INTO devices VALUES(?,?,?,?,?,?)",
       b.id,b.pc,b.mobile,b.ticket,b.box,now+PAIR).run();
@@ -65,7 +65,7 @@ async function handle(req, env) {
     const r = await sql("SELECT mid,body FROM messages WHERE device=? AND receipt IS NULL AND expires>? ORDER BY expires LIMIT 32",d.id,now).all();
     return reply({items:r.results});
   }
-  if (!ID.test(b.mid) || !BOX.test(b.box)) return reply({},400);
+  if (typeof b.mid !== 'string' || typeof b.box !== 'string' || !ID.test(b.mid) || !BOX.test(b.box)) return reply({},400);
   if (mobile) {
     const [_, row] = await env.DB.batch([
       sql("INSERT INTO messages VALUES(?,?,?,NULL,?) ON CONFLICT(device,mid) DO UPDATE SET body=excluded.body,receipt=NULL,expires=excluded.expires WHERE messages.expires<=?",d.id,b.mid,b.box,now+TTL,now),

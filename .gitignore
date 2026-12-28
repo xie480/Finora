@@ -1,6 +1,8 @@
 .codex/
 __pycache__/
 *.vault
+*.dpapi
+*.vault-journal
 *.lock
 *.apk
 *.jks
