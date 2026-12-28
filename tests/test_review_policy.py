@@ -105,5 +105,37 @@ class TestReviewPolicy(unittest.TestCase):
             self.assertTrue(all(x["account"] in self.db["accounts"] for x in current))
             self.assertTrue(any(x["kind"]=="退款" and x["review_notes"] for x in current))
 
+    def test_confirm_test_excluded_and_auditable(self):
+        key=self.add("synthetic-payment",account="工商银行",channel="工商银行",source="通知",amount="30.00",time="12:01")
+        real=self.add("real",account="工商银行",channel="微信",amount="6.00",time="13:00")
+        raw=dict(self.db["events"][key])
+        self.assertEqual(report(self.db, {"period":"日"})["已发生"]["支出"],3600)
+        self.assertEqual(balances(self.db,rows(self.db).values(),DAY)["工商银行"],6400)
+        approve(self.db,{"id":key,"action":"测试"})
+        view=rows(self.db)
+        self.assertEqual(view[key]["action"],"测试")
+        self.assertEqual(view[key]["category"],"测试")
+        self.assertEqual(self.db["events"][key],raw)
+        self.assertFalse(view[key]["issues"])
+        self.assertFalse(view[key]["review_notes"])
+        self.assertEqual(report(self.db, {"period":"日"})["已发生"]["支出"],600)
+        self.assertEqual(report(self.db, {})["本月进度"]["已花"],600)
+        self.assertEqual(balances(self.db,view.values(),DAY)["工商银行"],9400)
+        approve(self.db,{"id":key,"action":"测试"})
+        self.assertEqual(len(self.db["audit"]),1)
+        other=self.add("real-same",account="工商银行",channel="微信",amount="30.00",time="12:02")
+        self.assertFalse(rows(self.db)[other]["issues"])
+        self.assertEqual(self.add("synthetic-payment",account="工商银行",channel="工商银行",source="通知",amount="30.00",time="12:01"),key)
+        self.assertEqual(rows(self.db)[key]["action"],"测试")
+
+    def test_test_restoration_requires_explicit_category(self):
+        k=self.add("test",account="工商银行",amount="30.00")
+        approve(self.db,{"id":k,"action":"测试"})
+        with self.assertRaises(ValueError):
+            approve(self.db,{"id":k})
+        approve(self.db,{"id":k,"action":"确认","account":"工商银行","category":"日用"})
+        self.assertEqual(rows(self.db)[k]["action"],"确认")
+        self.assertEqual(report(self.db,{})["已发生"]["支出"],3000)
+
 if __name__=="__main__":
     unittest.main()

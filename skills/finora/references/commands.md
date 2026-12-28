@@ -13,6 +13,7 @@ Windows PowerShell 7，位于 skills/finora。所有例子均为合成数据。�
 |confirm|`{"id":"编号","account":"零钱","category":"餐饮"}`，收入用途允许暂不分类，后续可确认具体类别。确认疑似重复为独立消费前核实双方。纠错会影响同商户近似金额或时段的新记录|
 |confirm|`{"id":"重复项","action":"重复","link":"保留项"}` 或 `{"id":"退款项","action":"退款","link":"原支出"}`，先确认被关联项|
 |confirm|`{"id":"转出项","action":"转账","to":"卡"}` 同时记两侧，收款记录再用 `{"id":"转入项","action":"转账","link":"转出项"}`，只做账内关联|
+|confirm|`{"id":"测试交易账内编号","action":"测试"}`，仅在用户明确确认不是实际收支时使用，原记录留存审计但不计入余额、实际收支、预算或习惯。需要恢复为真实交易时，明确 confirm 及账户和真实类别。|
 |reconcile|`{"name":"零钱","actual":"484.80"}` 返回实际减账面，查漏后手工 entry，不自动补差|
 |profile|`{"confirmed":true,"identity":"毕业生","employment":"在职","salary":{"day":10,"min":4000,"max":5000},"fixed":[{"name":"补贴","amount":200,"next":"2027-01-02"}]}`，仅传变更字段，salary 设 null 可停用，fixed 按整组替换|
 |plan|`{"budget":2500,"goal":800,"bills":[{"name":"会员","amount":20,"date":"2027-01-05","paid":false}]}`，目标为希望保留的余额。待付清单整体替换，续期或已付时人工更新，预算与目标可传 null 清除|

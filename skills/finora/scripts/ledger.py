@@ -17,6 +17,13 @@ RULES = {
     "日用": "超市|便利店",
 }
 WINDOW = timedelta(minutes=5)
+EXCLUDED_ACTIONS = ("重复", "测试")
+
+
+def excluded_ids(db):
+    """只按最后一次人工动作排除账目；测试可显式确认恢复。"""
+    decisions = {a["id"]: a.get("action") for a in db["audit"] if "id" in a}
+    return {key for key, action in decisions.items() if action in EXCLUDED_ACTIONS}
 
 
 def money(value):
@@ -61,8 +68,9 @@ def classify(db, e):
     if e["kind"] != "支出":
         return e["kind"], "方向", 1
     h = stamp(e["time"]).hour
+    excluded = excluded_ids(db)
     for a in reversed(db["audit"]):
-        if "category" in a and "id" in a and a.get("action") == "确认":
+        if "category" in a and "id" in a and a["id"] not in excluded and a.get("action") == "确认":
             old = db["events"][a["id"]]
             if old["merchant"] == e["merchant"] != "未知" and old["kind"] == "支出":
                 close = abs(old["fen"] - e["fen"]) <= old["fen"] * 0.25
@@ -164,7 +172,7 @@ def duplicate_candidate(current, previous):
 def project_reviews(db):
     """将资金核实阻塞和可选分类/退款关联分开，不改原始事件。"""
     index = defaultdict(list)
-    suppressed = {a["id"] for a in db["audit"] if a.get("action") == "重复" and "id" in a}
+    suppressed = excluded_ids(db)
     out = {}
     for key, event in db["events"].items():
         x = dict(event, id=key)
@@ -236,6 +244,17 @@ def approve(db, a):
     if not set(a) <= set("id account category link action to".split()):
         raise ValueError("未知确认字段")
     action = a.get("action", "确认")
+    if action == "测试":
+        if set(a) != {"id", "action"}:
+            raise ValueError("测试排除仅接受明确的交易编号")
+        if x.get("action") == "测试":
+            return
+        if x.get("action") in ("重复", "转账", "退款") or any(z.get("link") == x["id"] for z in items.values()):
+            raise ValueError("已关联，请先核对")
+        db["audit"].append(dict(id=x["id"], action="测试", category="测试", account=x["account"], at=datetime.now().isoformat()))
+        return
+    if x.get("action") == "测试" and (action != "确认" or not a.get("category") or a["category"] == "测试"):
+        raise ValueError("恢复测试交易须明确确认真实用途")
     link = a.get("link")
     acc = a.get("account", x["account"])
     if (
@@ -256,7 +275,7 @@ def approve(db, a):
         raise ValueError("请确认退款或转账关系")
     if action == "重复" or action == "退款" or link:
         y = items[link]
-        if y is x or y["issues"] or y.get("action") == "重复":
+        if y is x or y["issues"] or y.get("action") in EXCLUDED_ACTIONS:
             raise ValueError("先确认关联对象")
         if action != "退款" and y["fen"] != x["fen"]:
             raise ValueError("金额不一致")
@@ -306,7 +325,7 @@ def balances(db, items, day):
             if (
                 not a["date"] <= x["time"][:10] <= day
                 or x["issues"]
-                or x.get("action") == "重复"
+                or x.get("action") in EXCLUDED_ACTIONS
             ):
                 continue
             if x["account"] == k:

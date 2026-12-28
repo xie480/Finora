@@ -2,7 +2,7 @@
 
 from calendar import monthrange
 from datetime import date, timedelta, datetime
-from ledger import balances, rows, money
+from ledger import EXCLUDED_ACTIONS, balances, rows, money
 
 HISTORY = 28
 SMALL = 2000
@@ -23,7 +23,7 @@ def report(db, params):
         x
         for x in allrows
         if not x["issues"]
-        and x.get("action") not in ("重复", "转账")
+        and x.get("action") not in (*EXCLUDED_ACTIONS, "转账")
         and x["time"][:10] <= day
     ]
     recent = [x for x in done if x["time"][:10] >= start.isoformat()]
@@ -89,6 +89,7 @@ def report(db, params):
             and fresh
             and not any(
                 x["kind"] == "收入"
+                and x.get("action") != "测试"
                 and month.isoformat() <= x["time"][:10] <= day
                 and (
                     x["issues"]
