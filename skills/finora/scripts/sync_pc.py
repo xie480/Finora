@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 import win32crypt
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from ledger import ingest
 from vault import transaction
@@ -73,12 +74,17 @@ def request(url, op, token, data):
             "POST",
             "/" + op,
             json.dumps(data),
-            {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+            {
+                "Authorization": "Bearer " + token,
+                "Content-Type": "application/json",
+                "Connection": "close",
+            },
         )
         r = conn.getresponse()
+        payload = r.read(600000)
         if r.status != 200:
             raise RemoteError(r.status)
-        return json.loads(r.read(600000))
+        return json.loads(payload)
     finally:
         conn.close()
 
@@ -138,7 +144,8 @@ def poll(path, password, cfg):
             before = len(db["events"])
             ingest(db, event, "通知")
             db["device"]["last"] += len(db["events"]) - before
-            db["sync"] = datetime.now().isoformat()
+            if len(db["events"]) > before:
+                db["sync"] = datetime.now().isoformat()
         receipt = seal(key, "ack:" + tag, b"OK")
         request(cfg["url"], "ack", cfg["token"], dict(mid=mid, box=receipt))
     return len(items)
@@ -189,7 +196,13 @@ def serve(path, password, cfg, once):
                 return
             delay = INTERVAL
             time.sleep(1 if count == 32 else INTERVAL)
-        except (RemoteError, OSError, http.client.HTTPException) as e:
+        except (
+            RemoteError,
+            OSError,
+            http.client.HTTPException,
+            InvalidTag,
+            ValueError,
+        ) as e:
             if once:
                 raise
             print("暂未同步", type(e).__name__, flush=True)
@@ -199,6 +212,7 @@ def serve(path, password, cfg, once):
 
 def main():
     """提供终端配对、常驻、单次同步、解绑和开机配置。"""
+    sys.stdout.reconfigure(encoding="utf-8")
     cli = argparse.ArgumentParser()
     cli.add_argument(
         "op", choices=["pair", "run", "once", "revoke", "enable", "disable", "status"]
@@ -242,7 +256,13 @@ def main():
             startup(path, pw, True)
             return
         if a.op == "revoke":
-            request(cfg["url"], "revoke", cfg["token"], {})
+            try:
+                request(cfg["url"], "revoke", cfg["token"], {})
+            except RemoteError as error:
+                # 定时任务会清除从未领取的过期设备，不能让它锁死本机配对。
+                if error.args != (403,):
+                    raise
+                print("中继已不接受此凭据，仅解除本机绑定")
             db.update(device=None, sync=None)
             return
     serve(path, pw, cfg, a.op == "once")

@@ -65,16 +65,26 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
         count=label("",32);
         status=label("",16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        label("电脑地址与配对码",17);
-        host=field("私网 IPv4，如 192.168.1.8",android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        secret=field("首次输入 32 位配对码",android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        label("局域网或跨网配对",17);
+        host=field("电脑私网 IPv4 或 HTTPS 中继地址",android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        secret=field("首次输入电脑显示的配对码",android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         send=new Button(this);
         send.setBackgroundTintList(ColorStateList.valueOf(TEAL));
         send.setTextColor(0xffffffff);
         send.setMinHeight(dp(56));
         body.addView(send);
         send.setOnClickListener(v->connect());
-        label("再次同步时两项留空。重新配对会把未传记录发送给新电脑。",14);
+        send.setOnLongClickListener(v->{
+            if(!prefs.contains(Relay.CONFIG)) return false;
+            new android.app.AlertDialog.Builder(this)
+                .setMessage("断开本机并保留未传记录？请同时在电脑撤销配对以删除中继密文。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("断开",(dialog,which)->Relay.NET.execute(()->{
+                    prefs.edit().remove(Relay.CONFIG).remove("last").remove("state").apply();
+                })).show();
+            return true;
+        });
+        label("跨网优先直连，中继只暂存密文。长按同步可断开本机。再次同步时两项留空。重新配对会把未传记录发送给新电脑。",14);
         Button grant=new Button(this);
         grant.setText("管理通知访问权限");
         grant.setOnClickListener(v->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
@@ -119,7 +129,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
         host.setText("");
         Relay.NET.execute(()->{
             try {
-                new Relay(this).sync(ip,code);
+                if(new Relay(this).sync(ip,code) && Upload.allowed(this)) Capture.schedule(this);
             } catch(Exception error) {
                 prefs.edit().putString("state","同步失败，请核对地址、配对码和接收端").apply();
                 if(prefs.contains(Relay.CONFIG) && Upload.allowed(this)) Capture.schedule(this);

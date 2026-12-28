@@ -67,16 +67,47 @@ final class Relay {
         put(PREFIX+id,obj.toString());
     }
 
+    /** 每次快照只遍历一次，电脑离线时后续事件仍能上送。返回是否仍待确认。 */
+    boolean transmit(JSONObject cfg) throws Exception {
+        List<String> names=new ArrayList<>();
+        for(String name:prefs.getAll().keySet()) if(name.startsWith(PREFIX)) names.add(name);
+        boolean pending=false;
+        boolean lan=true;
+        for(int start=0;start<names.size();start+=BATCH) {
+            int end=Math.min(names.size(),start+BATCH);
+            JSONArray batch=new JSONArray();
+            for(int i=start;i<end;i++) batch.put(new JSONObject(get(names.get(i))));
+            lan=lan && Cloud.direct(cfg,batch);
+            for(int i=start;i<end;i++) {
+                if(lan || Cloud.push(cfg,batch.getJSONObject(i-start))) {
+                    if(!prefs.edit().remove(names.get(i)).putLong("last",System.currentTimeMillis()).commit())
+                        throw new java.io.IOException();
+                } else {
+                    pending=true;
+                }
+            }
+        }
+        String state=pending?"密文已暂存，等待电脑确认":names.isEmpty()?"已配对，无待传记录":"已收到电脑回执";
+        prefs.edit().putString("state",state).apply();
+        return pending;
+    }
+
     /** 先验证新电脑持有密钥，再切换目的地，按回执逐批删除。 */
-    void sync(String host,String code) throws Exception {
+    boolean sync(String host,String code) throws Exception {
         if(!code.isEmpty()) {
             // 新配对失败时暂停自动发送，避免旧目标继续收到积压。
             if(!prefs.edit().remove(CONFIG).remove("last").commit()) throw new java.io.IOException();
-            Wire.send(host,code,"[]");
-            put(CONFIG,host+" "+code);
+            if(host.startsWith("https://")) {
+                put(CONFIG,Cloud.claim(host,code).toString());
+            } else {
+                Wire.send(host,code,"[]");
+                put(CONFIG,host+" "+code);
+            }
         }
         if(!prefs.contains(CONFIG)) throw new java.io.IOException();
-        String[] cfg=get(CONFIG).split(" ");
+        String saved=get(CONFIG);
+        if(saved.startsWith("{")) return transmit(new JSONObject(saved));
+        String[] cfg=saved.split(" ");
         while(true) {
             JSONArray batch=new JSONArray();
             SharedPreferences.Editor edit=prefs.edit();
@@ -89,7 +120,7 @@ final class Relay {
             Wire.send(cfg[0],cfg[1],batch.toString());
             if(!edit.putLong("last",System.currentTimeMillis()).putString("state","已收到电脑回执").commit())
                 throw new java.io.IOException();
-            if(batch.length()<BATCH) return;
+            if(batch.length()<BATCH) return false;
         }
     }
 }

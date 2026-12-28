@@ -16,8 +16,8 @@ public class Upload extends JobService {
         if(!allowed(this) || !getSharedPreferences(Relay.ALIAS,0).contains(Relay.CONFIG)) return false;
         Relay.NET.execute(()->{
             try {
-                new Relay(this).sync("","");
-                jobFinished(params,false);
+                boolean pending=new Relay(this).sync("","");
+                jobFinished(params,pending);
             } catch(Exception error) {
                 getSharedPreferences(Relay.ALIAS,0).edit().putString("state","未收到回执，等待重试").apply();
                 jobFinished(params,true);
