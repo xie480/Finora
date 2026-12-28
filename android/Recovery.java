@@ -10,6 +10,7 @@ public final class Recovery extends BroadcastReceiver {
         if(Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             // 更新后旧版 71 可能仍处于系统失败退避，按新策略重新建立联网任务。
             context.getSystemService(android.app.job.JobScheduler.class).cancel(Retry.NOW);
+            CaptureRecovery.restore(context);
             Upload.wake(context);
         }
     }

@@ -141,10 +141,20 @@ def duplicate_candidate(current, previous):
         return False
     if current["source"] == previous["source"] == "手工" and current["channel"] == previous["channel"]:
         return False
+    # ICBC notification names often include a payment-processor prefix.
+    # Across channels, matching amount/account/time is only a review candidate,
+    # never automatic deletion or a confirmed duplicate.
+    bank_notice = (
+        current["channel"] == "工商银行" and current["source"] == "通知"
+        or previous["channel"] == "工商银行" and previous["source"] == "通知"
+    ) and current["channel"] != previous["channel"]
+    same_merchant = (
+        current["merchant"] not in ("未知", "", "/", "-")
+        and current["merchant"] == previous["merchant"]
+    )
     return (
         current["account"] and current["account"] == previous["account"]
-        and current["merchant"] not in ("未知", "", "/", "-")
-        and current["merchant"] == previous["merchant"]
+        and (same_merchant or bank_notice)
         and current["kind"] == previous["kind"]
         and current["fen"] == previous["fen"]
         and abs(stamp(current["time"]) - stamp(previous["time"])) <= WINDOW
@@ -171,7 +181,7 @@ def project_reviews(db):
             x["review_notes"].append("退款待关联原支出")
         if x["kind"] in ("转入", "转出"):
             x["issues"].append("确认内部转账两侧")
-        fingerprint = (x["kind"], x["account"], x["merchant"], x["fen"])
+        fingerprint = (x["kind"], x["account"], x["fen"])
         for old in reversed(index[fingerprint]):
             if duplicate_candidate(x, old):
                 x["issues"].append("疑似重复 " + old["id"])

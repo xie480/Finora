@@ -96,6 +96,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
     @Override public void onResume() {
         super.onResume();
         prefs.registerOnSharedPreferenceChangeListener(this);
+        CaptureRecovery.restore(this);
         Relay.STORE.execute(()->Upload.wake(getApplicationContext()));
         onSharedPreferenceChanged(prefs,"");
     }
@@ -112,7 +113,7 @@ public class Main extends Activity implements SharedPreferences.OnSharedPreferen
         for(String k:p.getAll().keySet()) if(k.startsWith(Relay.PREFIX)) n++;
         count.setText("待同步  "+n+" 笔");
         long last=p.getLong("last",0);
-        status.setText((Upload.allowed(this)?"通知已授权":"通知未授权")+" · "+p.getString("state","尚未配对")+"\n最近回执  "+(last==0?"暂无":new Date(last))+"\n"+p.getString("error",""));
+        status.setText((Upload.allowed(this)?(Capture.connected?"通知监听已连接":"通知已授权，等待恢复"):"通知未授权")+" · "+p.getString("state","尚未配对")+"\n最近回执  "+(last==0?"暂无":new Date(last))+"\n"+p.getString("error",""));
         send.setText(p.contains(Relay.CONFIG)?"同步或重新配对":"配对并同步");
     }
 

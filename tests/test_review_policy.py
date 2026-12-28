@@ -50,6 +50,16 @@ class TestReviewPolicy(unittest.TestCase):
         self.assertEqual(report(self.db,{})["已发生"]["支出"],3000)
         self.assertEqual(len(self.db["events"]),4)
 
+    def test_icbc_cross_channel_duplicate_is_reviewed_not_deleted(self):
+        self.db["accounts"]["工商银行"]={"date":DAY,"fen":10000}
+        one=self.add("wx",account="工商银行",merchant="合成商户")
+        bank=self.add("bank",account="工商银行(1234)",merchant="财付通-合成商户",channel="工商银行",source="通知",time="12:01")
+        self.assertTrue(any(x.startswith("疑似重复") for x in rows(self.db)[bank]["issues"]))
+        self.assertEqual(len(self.db["events"]),2)
+        self.assertEqual(self.add("bank",account="工商银行(1234)",merchant="财付通-合成商户",channel="工商银行",source="通知",time="12:01"),bank)
+        late=self.add("later",account="工商银行(1234)",merchant="合成商户",channel="工商银行",source="通知",time="12:20")
+        self.assertFalse(rows(self.db)[late]["issues"])
+
     def test_real_blockers_remain(self):
         unknown=self.add("unknown",kind="收入",account="")
         transfer=self.add("transfer",kind="转出",account="工商银行")

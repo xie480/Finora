@@ -41,11 +41,14 @@ final class Relay {
 
     /** 用记录名绑定密文，提交失败保留错误状态。 */
     void put(String name,String value) throws Exception {
+        if(!prefs.edit().putString(name,seal(name,value)).commit()) throw new java.io.IOException();
+    }
+
+    private String seal(String name,String value) throws Exception {
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.ENCRYPT_MODE,key);
         c.updateAAD(name.getBytes(UTF_8));
-        String encoded=Base64.encodeToString(c.getIV(),Base64.NO_WRAP)+"."+Base64.encodeToString(c.doFinal(value.getBytes(UTF_8)),Base64.NO_WRAP);
-        if(!prefs.edit().putString(name,encoded).commit()) throw new java.io.IOException();
+        return Base64.encodeToString(c.getIV(),Base64.NO_WRAP)+"."+Base64.encodeToString(c.doFinal(value.getBytes(UTF_8)),Base64.NO_WRAP);
     }
 
     /** 读取并认证单个字段，不输出原始密文或异常内容。 */
@@ -59,12 +62,34 @@ final class Relay {
     }
 
     /** 按结构字段生成随机事件号，重试沿用相同编号。 */
-    void enqueue(String[] values) throws Exception {
-        String id=UUID.randomUUID().toString();
+    private static final String SEEN="seen-";
+
+    void enqueue(String[] values) throws Exception { enqueue(values,UUID.randomUUID().toString()); }
+
+    /** Keep only a bounded-lived opaque receipt; write it atomically with the encrypted event. */
+    void enqueue(String[] values,String id) throws Exception {
+        String receipt=SEEN+id;
+        if(prefs.contains(receipt)) return;
         JSONObject obj=new JSONObject().put("id",id);
         String[] fields={"time","channel","kind","amount","merchant","account"};
         for(int i=0;i<fields.length;i++) obj.put(fields[i],values[i]);
-        put(PREFIX+id,obj.toString());
+        String name=PREFIX+id;
+        String encoded=seal(name,obj.toString());
+        if(!prefs.edit().putString(name,encoded).putLong(receipt,System.currentTimeMillis()).commit())
+            throw new java.io.IOException();
+    }
+
+    static void pruneSeen(Context ctx) {
+        SharedPreferences p=ctx.getSharedPreferences(ALIAS,Context.MODE_PRIVATE);
+        SharedPreferences.Editor edit=p.edit();
+        long cutoff=System.currentTimeMillis()-CapturePolicy.KEEP;
+        for(Map.Entry<String,?> item:p.getAll().entrySet()) {
+            String name=item.getKey();
+            if(name.startsWith(SEEN) && item.getValue() instanceof Long &&
+                (Long)item.getValue()<cutoff && !p.contains(PREFIX+name.substring(SEEN.length())))
+                edit.remove(name);
+        }
+        edit.commit();
     }
 
     /** 每次快照只遍历一次，电脑离线时后续事件仍能上送。返回是否仍待确认。 */
