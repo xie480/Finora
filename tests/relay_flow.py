@@ -131,7 +131,10 @@ def test(tmp):
             JAR,
             "-d",
             tmp,
-            *[ROOT / "android" / (n + ".java") for n in ("Parser", "Wire", "Cloud")],
+            *[
+                ROOT / "android" / (n + ".java")
+                for n in ("Parser", "Wire", "Cloud", "Retry")
+            ],
             ROOT / "tests/CloudProbe.java",
         ],
         check=True,
@@ -208,11 +211,22 @@ def test(tmp):
         assert java(corrupt) == "false"
         assert java(valid) == "false"
         pc("once", fail=True)
-        assert java(valid) == "true"
+        assert java(dict(valid, age=15)) == "true"
         assert java(corrupt) == "false"
         assert len(cli("review", dict(all=True))) == 2
         backup = tmp / "copy.bak"
         cli("backup", {}, "--file", backup)
+        # 在备份之后再入账 7.20 元。模拟 15 秒检查时电脑仍离线，迟到 306 秒时只查一次。
+        second = dict(msg, id=str(uuid.uuid4()), second=True)
+        assert java(second) == "false"
+        assert java(dict(second, age=15)) == "false"
+        pc("once", fail=True)  # 此前故意投递的损坏密文仍未签收。
+        assert cli("report")["已发生"]["支出"] == 1950
+        assert java(dict(second, age=306)) == "true"
+        assert java(second) == "true"
+        assert cli("report")["账户余额"]["零钱"] == 8050
+        assert len(cli("review", dict(all=True))) == 3
+        print("PASS simulated delayed ACK 306s, total 19.50, balance 80.50")
         pc("revoke")
         java(msg, True)
         vault = tmp / "restored.vault"
