@@ -1,4 +1,4 @@
-# Finora
+<h1 align="center">Finora</h1>
 
 <p align="center">
   <strong>手机采集 · 本地加密账本 · 通俗财务分析</strong><br>
