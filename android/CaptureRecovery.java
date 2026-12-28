@@ -8,7 +8,8 @@ import android.service.notification.NotificationListenerService;
 /** Android owns the listener lifecycle. Recover via documented rebind and a persisted low-frequency job. */
 public final class CaptureRecovery extends JobService {
     static final int WATCH=74;
-    private static long lastRequest=-60_000;
+    private static final String TAG="FinoraCapture";
+    private static final ListenerRecoveryPolicy POLICY=new ListenerRecoveryPolicy();
 
     static void ensure(Context c) {
         JobScheduler jobs=c.getSystemService(JobScheduler.class);
@@ -24,18 +25,41 @@ public final class CaptureRecovery extends JobService {
         }
     }
 
+    static synchronized void listenerConnected() {
+        POLICY.connected();
+        android.util.Log.i(TAG,"listener connected");
+    }
+
     static synchronized void restore(Context c) {
-        if(!Upload.allowed(c)) return;
-        Capture.epoch(c);
-        ensure(c);
-        long now=SystemClock.elapsedRealtime();
-        if(!Capture.connected && now-lastRequest>=30_000) {
-            lastRequest=now;
-            try {
-                NotificationListenerService.requestRebind(new ComponentName(c,Capture.class));
-            } catch(RuntimeException unavailable) {
-                c.getSharedPreferences(Relay.ALIAS,0).edit().putString("error","监听暂未恢复，请检查系统后台权限").apply();
+        boolean authorized=Upload.allowed(c);
+        if(authorized) {
+            Capture.epoch(c);
+            ensure(c);
+        }
+        boolean unlocked=c.getSystemService(android.os.UserManager.class).isUserUnlocked();
+        ListenerRecoveryPolicy.Action action=POLICY.next(SystemClock.elapsedRealtime(),
+            authorized,Capture.connected,unlocked,
+            android.os.Build.VERSION.SDK_INT>=34 && ForegroundCapture.running);
+        if(action==ListenerRecoveryPolicy.Action.NONE) return;
+        // All entry points run on the app main thread. Re-check the actual callback
+        // and authorization immediately before any reset.
+        if(Capture.connected || !Upload.allowed(c)) return;
+        ComponentName own=new ComponentName(c,Capture.class);
+        try {
+            if(action==ListenerRecoveryPolicy.Action.RESET) {
+                android.util.Log.i(TAG,"authorized listener stale; reset own binding");
+                try {
+                    NotificationListenerService.requestUnbind(own);
+                } finally {
+                    // This is not a user permission toggle. Never rebind after revocation.
+                    if(Upload.allowed(c)) NotificationListenerService.requestRebind(own);
+                }
+            } else {
+                android.util.Log.i(TAG,"request listener rebind");
+                NotificationListenerService.requestRebind(own);
             }
+        } catch(RuntimeException unavailable) {
+            android.util.Log.w(TAG,"listener recovery request unavailable",unavailable);
         }
     }
 

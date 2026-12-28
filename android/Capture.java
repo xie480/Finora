@@ -21,6 +21,7 @@ public class Capture extends NotificationListenerService {
     @Override public void onListenerConnected() {
         super.onListenerConnected();
         connected=true;
+        CaptureRecovery.listenerConnected();
         getSharedPreferences(Relay.ALIAS,0).edit().putLong("listener-change",System.currentTimeMillis()).apply();
         CaptureRecovery.ensure(this);
         long since=epoch(this);
