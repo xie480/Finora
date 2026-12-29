@@ -1,6 +1,8 @@
 """Windows 单写者加密账本。"""
 
 import os
+import errno
+import time
 import json
 import msvcrt
 import tempfile
@@ -62,11 +64,19 @@ def write_sqlite(path, encrypted):
 
 
 @contextmanager
-def transaction(path, password, create=False, restore=None):
+def transaction(path, password, create=False, restore=None, lock_wait=()):
     """独占读改写，失败不提交，恢复时撤销旧设备。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a+b") as lock:
-        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        # 只重试字节锁冲突，打开文件失败、密码错误和数据损坏均直接上报。
+        for attempt in range(len(lock_wait) + 1):
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except PermissionError as error:
+                if error.errno != errno.EACCES or attempt == len(lock_wait):
+                    raise
+                time.sleep(lock_wait[attempt])
         if create:
             if path.exists():
                 raise FileExistsError

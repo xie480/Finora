@@ -4,6 +4,8 @@ __pycache__/
 *.dpapi
 *.vault-journal
 *.lock
+*.instance
+*.startup.log*
 *.apk
 *.jks
 doc/

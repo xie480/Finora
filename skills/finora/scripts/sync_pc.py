@@ -6,25 +6,56 @@ import getpass
 import hashlib
 import http.client
 import json
+import logging
+import logging.handlers
+import msvcrt
 import os
 import secrets
 import ssl
-import subprocess
 import sys
 import threading
 import time
-import winreg
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import receiver
 import win32crypt
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from ledger import ingest
+from logon import startup, validate
 from vault import transaction
-import receiver
 
-RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+LOCK_WAIT = (0.25, 0.5, 1, 2, 4)
+LOG = logging.getLogger("finora.startup")
+
+
+def configure_log(path):
+    """只记录常驻启动阶段，按账本分开并限制为两份各 64 KiB。"""
+    handler = logging.handlers.RotatingFileHandler(
+        path.with_name(path.name + ".startup.log"),
+        maxBytes=65536,
+        backupCount=1,
+        encoding="utf8",
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    LOG.addHandler(handler)
+    LOG.setLevel(logging.INFO)
+    LOG.propagate = False
+
+
+def acquire_instance(path, stack):
+    """持有独立进程锁直到常驻入口退出，重复启动返回 False。"""
+    handle = stack.enter_context(path.with_name(path.name + ".instance").open("a+b"))
+    try:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except PermissionError:
+        return False
+    return True
+
+
 INTERVAL = 60
 MAX_DELAY = 900
 
@@ -161,29 +192,6 @@ def poll(path, password, cfg):
     return len(items)
 
 
-def startup(path, password, enable):
-    """显式启用当前用户登录运行，DPAPI 仅允许本机用户解锁。"""
-    secret = path.with_name(path.name + ".dpapi")
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as reg:
-        if enable:
-            if not getattr(sys, "frozen", False):
-                raise ValueError("请使用打包的 FinoraSync.exe")
-            wrapped = win32crypt.CryptProtectData(
-                password.encode(), "Finora", str(path).encode(), None, None, 1
-            )
-            secret.write_bytes(wrapped)
-            cmd = subprocess.list2cmdline(
-                [sys.executable, "run", "--vault", str(path), "--background"]
-            )
-            winreg.SetValueEx(reg, "FinoraSync", 0, winreg.REG_SZ, cmd)
-        else:
-            try:
-                winreg.DeleteValue(reg, "FinoraSync")
-            except FileNotFoundError:
-                pass
-            secret.unlink(missing_ok=True)
-
-
 def serve(path, password, cfg, once):
     """独立轮询和局域网接收，网络错误指数退避，设备变更后停止。"""
     delay = INTERVAL
@@ -220,12 +228,27 @@ def serve(path, password, cfg, once):
             delay = min(MAX_DELAY, delay * 2)
 
 
-def main():
-    """提供终端配对、常驻、单次同步、解绑和开机配置。"""
-    sys.stdout.reconfigure(encoding="utf-8")
+def main(stack):
+    """处理终端命令，stack 持有标准流和实例锁直到进程退出。"""
+    if sys.stdout is None:
+        sys.stdout = stack.enter_context(open(os.devnull, "w", encoding="utf8"))
+    elif hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = stack.enter_context(open(os.devnull, "w", encoding="utf8"))
     cli = argparse.ArgumentParser()
     cli.add_argument(
-        "op", choices=["pair", "run", "once", "revoke", "enable", "disable", "status"]
+        "op",
+        choices=[
+            "pair",
+            "run",
+            "once",
+            "revoke",
+            "enable",
+            "disable",
+            "status",
+            "check-task",
+        ],
     )
     cli.add_argument(
         "--vault", type=Path, default=Path.home() / "Finora" / "book.vault"
@@ -235,13 +258,25 @@ def main():
     cli.add_argument("--background", action="store_true")
     a = cli.parse_args()
     path = a.vault.resolve()
+    if a.op == "check-task":
+        validate(path, Path(sys.executable))
+        print("Task XML valid")
+        return
+    if a.op == "run":
+        configure_log(path)
+        LOG.info("start background=%d", a.background)
+        if not acquire_instance(path, stack):
+            LOG.info("duplicate")
+            return
     if a.op == "disable":
         startup(path, None, False)
         return
-    if a.background:
+    if a.background and a.op == "run":
         import ctypes
 
         ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 0)
+    if a.background:
+        LOG.info("unlock")
         pw = win32crypt.CryptUnprotectData(
             path.with_name(path.name + ".dpapi").read_bytes(),
             str(path).encode(),
@@ -259,7 +294,8 @@ def main():
             code = pair(db, a.relay, a.lan, admin)
         print(code)
         return
-    with transaction(path, pw) as db:
+    LOG.info("open")
+    with transaction(path, pw, lock_wait=LOCK_WAIT if a.op == "run" else ()) as db:
         cfg = (db["device"] or {}).get("relay")
         if not cfg:
             raise ValueError("请先配对")
@@ -279,15 +315,26 @@ def main():
                 print("中继已不接受此凭据，仅解除本机绑定")
             db.update(device=None, sync=None)
             return
+    LOG.info("ready")
     serve(path, pw, cfg, a.op == "once")
+    LOG.info("stopped")
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (Exception, KeyboardInterrupt) as err:
-        sys.exit(
-            "同步停止 "
-            + type(err).__name__
-            + (" " + str(err) if isinstance(err, RemoteError) else "")
-        )
+    with ExitStack() as stack:
+        try:
+            main(stack)
+        except (Exception, KeyboardInterrupt) as err:
+            if LOG.handlers:
+                LOG.info(
+                    "failed type=%s code=%s",
+                    type(err).__name__,
+                    getattr(err, "winerror", None) or getattr(err, "errno", None) or 0,
+                )
+            print(
+                "同步停止 "
+                + type(err).__name__
+                + (" " + str(err) if isinstance(err, RemoteError) else ""),
+                file=sys.stderr,
+            )
+            sys.exit(1)
