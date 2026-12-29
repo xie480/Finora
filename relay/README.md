@@ -77,11 +77,16 @@ $book = 'D:\Finora\book.vault'
 & $sync run --vault $book
 ```
 
-如需**当前用户登录后自启**，本人确认后执行 enable。程序通过 HKCU Run 启动，使用 Windows DPAPI 保护旁边的 .dpapi 口令文件。同一登录用户运行的其他程序也可能调用 DPAPI，公用电脑不宜启用。支持一个自启账本。disable 取消下次启动并清除对应口令文件，已运行进程需另行停止。未登录时不会启动系统服务。
+如需**当前用户登录后自启**，本人确认后执行 enable。程序为当前用户登记任务 `FinoraSync-<SID>`，登录后延迟 45 秒启动，失败后每分钟重试一次，最多 3 次。任务忽略重复触发，程序也按账本限制单实例。程序使用 Windows DPAPI 保护旁边的 .dpapi 口令文件。同一登录用户运行的其他程序也可能调用 DPAPI，公用电脑不宜启用。支持一个自启账本。disable 取消下次启动并清除对应口令文件，已运行进程需另行停止。未登录时不会启动系统服务。
+
+升级时先将整个 FinoraSync 目录放到固定位置，确认旧版接收端已退出。原用户、原账本路径且已有可用 DPAPI 文件时，可用 `enable --vault $book --background` 代替交互登记。新任务登记并读回后才移除匹配的旧 HKCU Run 项。遇到冲突请核对任务和旧项，避免直接覆盖。登记后检查任务执行路径、工作目录和参数，再通过登录验证。
+
+查看账本旁的 `.startup.log`，`ready` 表示已加载同步配置，网络收取结果须另外验证。`duplicate` 表示已有实例。启动遇到账本锁会分次等待共 7.75 秒，仍失败则记录异常类型与错误码并退出。日志不记录口令、流水或异常原文。
 
 ```powershell
-& $sync enable --vault $book
-& $sync disable --vault $book
+& $sync check-task --vault $book  # 仅验证任务 XML
+& $sync enable --vault $book      # 输入账本口令，登记任务
+# & $sync disable --vault $book   # 仅取消自启时执行
 & $sync revoke --vault $book
 ```
 

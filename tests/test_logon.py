@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, call, patch
 
 import win32crypt
 
@@ -20,6 +21,32 @@ from vault import transaction  # noqa: E402
 
 class TestTask(unittest.TestCase):
     """只调用系统 XML 验证接口，不登记任务。"""
+
+    def test_migration(self):
+        """模拟任务登记失败和成功，核对合成凭据回滚与旧项移除顺序。"""
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(logon, "definition") as define,
+            patch.object(logon, "existing") as existing,
+            patch.object(logon, "legacy") as legacy,
+        ):
+            path = Path(root) / "fake.vault"
+            secret = path.with_suffix(".vault.dpapi")
+            secret.write_bytes(b"previous")
+            folder = MagicMock()
+            define.return_value = folder, "fake", MagicMock(), "test"
+            existing.side_effect = [None, None, MagicMock()]
+            folder.RegisterTaskDefinition.side_effect = [PermissionError(), None]
+            with self.assertRaises(PermissionError):
+                logon.startup(path, "synthetic", True)
+            self.assertEqual(secret.read_bytes(), b"previous")
+            legacy.assert_called_once_with(path)
+            logon.startup(path, "synthetic", True)
+            self.assertNotEqual(secret.read_bytes(), b"previous")
+            self.assertEqual(
+                legacy.call_args_list, [call(path), call(path), call(path, True)]
+            )
 
     def test_xml(self):
         """校验普通用户、登录延迟、重试、单实例和路径转义。"""
