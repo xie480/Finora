@@ -1,5 +1,7 @@
 <h1 align="center">Finora</h1>
 
+**简体中文** · [English](README.en.md)
+
 <p align="center">
   <strong>随手消费，自动记账；本地掌握自己的财务状况。</strong><br>
   Android · Windows · Cloudflare Workers · Codex / Dots Skill
