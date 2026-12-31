@@ -1,6 +1,6 @@
 <h1 align="center">Finora</h1>
 
-[简体中文](README.md) · **English**
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 <p align="center">
   <strong>Spend as usual, record automatically, and keep your finances under local control.</strong><br>
